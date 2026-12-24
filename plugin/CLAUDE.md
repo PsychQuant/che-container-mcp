@@ -7,7 +7,8 @@ Runs Linux container jobs through Apple's `container` CLI (tested with 1.7.1). T
 - **MCP server** (`.mcp.json`, server id `container`) → `bin/che-container-mcp-wrapper.sh`, which installs `~/bin/CheContainerMCP` at the version `plugin.json` pins and then execs it. The wrapper is the one from che-ical-mcp with the names changed; its tests are `scripts/tests/plugin-wrapper-test.sh` in the source repo.
 - **Skill** `container-jobs` — how to run a CI suite, wait on long jobs, and the failure modes.
 - **Command** `/container-status` — service status and the job list.
-- **Hook** `hooks/check-mcp.sh` (SessionStart) — one status line for the binary and one for the container service. Read-only: it never downloads and never starts the service.
+- **Hook** `hooks/check-mcp.sh` (SessionStart) — one status line for the binary and one for the container service, plus, when the `container` CLI is installed, a line saying Linux container work uses `container_run`, not Docker Desktop. Read-only: it never downloads and never starts the service.
+- **Hook** `hooks/docker-reminder.sh` (PreToolUse, matcher `Bash`) — when a command runs `docker run|build|exec|compose` or opens Docker Desktop, adds a reminder to use `container_run`. Reminds only, never blocks; silent when the `container` CLI is not installed. Tests: `scripts/tests/docker-reminder-hook-test.sh` in the source repo.
 
 ## Versions
 

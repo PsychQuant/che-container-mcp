@@ -1,6 +1,6 @@
 ---
 name: container-jobs
-description: Run Linux commands, test suites and long CI jobs in containers through Apple's `container` CLI with the che-container-mcp tools, instead of `docker run` or `container run` from Bash. Use when asked to run something on Linux, run a project's Linux CI locally, test in an OCI image (swift, ubuntu, python…), or when a container job would outlast Bash's 10-minute limit. Also covers checking a job, waiting on it, reading its result and cancelling it.
+description: Run Linux commands, test suites and long CI jobs in containers through Apple's `container` CLI with the che-container-mcp tools, instead of `docker run` or `container run` from Bash. Use when asked to run something on Linux, run a project's Linux CI locally (CI parity, the Linux build of a CI check), test in an OCI image (swift, ubuntu, python…, e.g. `swift:6.0.3-noble`), when a project's docs or CLAUDE.md give the step as a `docker run` command, or when a container job would outlast Bash's 10-minute limit. Also covers translating a documented `docker run` into `container_run`, checking a job, waiting on it, reading its result and cancelling it.
 allowed-tools:
   - mcp__plugin_che-container-mcp_container__container_status
   - mcp__plugin_che-container-mcp_container__container_image_ensure
@@ -26,6 +26,23 @@ Prefer these tools over Bash `docker run` / `container run` for anything longer 
 | `container_job_wait` | Wait up to `timeout_seconds` (≤ 600). `timed_out: true` is normal for long jobs — call again |
 | `container_job_result` | Exit code, elapsed, log tail, full log path, `host_slept_during_job`. Deletes the container after copying its log (`keep_container: true` keeps it) |
 | `container_job_cancel` | Stop a job (TERM to its processes, KILL after `grace_seconds`) and delete its container |
+
+## When the docs say `docker run`
+
+A project's docs often give the Linux step as a `docker run` line. Run it with `container_run` instead; do not start Docker Desktop for it (it can stop at a screen that waits for a person, and an unattended job then waits with it). Translate the line:
+
+| `docker run …` | `container_run` |
+|---|---|
+| the image, e.g. `swift:6.0.3-noble` | `image` (first `container_image_ensure` it) |
+| `-v <repo>:/src:ro` (or `-v "$PWD":/src:ro`) | `source_dir` = the repo's absolute path, mounted read-only at `/src` |
+| `-v <dir>:/out` (a writable mount) | `output_dir`, mounted at `/out` |
+| `bash -c '…'` / `sh -c '…'` | `command: ["bash", "-c", "…"]` |
+| `-w <dir>` | `workdir` |
+| `-e K=V` | `env: {"K": "V"}` |
+| `--cpus N`, `-m 16g` | `cpus`, `memory` |
+| `--rm` | nothing: `container_job_result` deletes the container |
+
+A mount at another path than `/src` or `/out` has no field: mount the repo as `source_dir` and `cd` or copy in the command. Docker is for when `container` is unavailable and the user authorized it for that run (see the last section). The plugin's PreToolUse hook reminds you of this when a Bash command runs `docker run`, `docker build`, `docker exec`, `docker compose` or opens Docker Desktop; it does not block the command.
 
 ## Running a CI suite
 

@@ -3,7 +3,7 @@
 # that on first spawn) and never starts the container service.
 BINARY="$HOME/bin/CheContainerMCP"
 REPO="PsychQuant/che-container-mcp"
-CONTAINER_CLI="/usr/local/bin/container"
+CONTAINER_CLI="${CHE_CONTAINER_CLI:-/usr/local/bin/container}"  # override for tests
 
 if [[ -x "$BINARY" ]]; then
     INSTALLED=$("$BINARY" --version </dev/null 2>/dev/null | awk '{print $NF}')
@@ -29,6 +29,7 @@ except Exception: print("")' 2>/dev/null)
         "")      echo "⚠️  container service not reachable — container_status with start: true starts it" ;;
         *)       echo "⚠️  container service: $STATUS — container_status with start: true starts it" ;;
     esac
+    echo "→ Linux container work: use container_run (container-jobs skill), not docker run, and do not open Docker Desktop"
 else
     echo "⚠️  Apple container CLI not found at $CONTAINER_CLI — install it from https://github.com/apple/container/releases"
 fi

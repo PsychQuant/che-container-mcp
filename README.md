@@ -20,7 +20,7 @@ Claude Code (the plugin downloads the notarized binary to `~/bin/CheContainerMCP
 
 On older Claude Code: `/plugin marketplace add PsychQuant/che-container-mcp`, then `/plugin install che-container-mcp@che-container-mcp`.
 
-The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command and a SessionStart status line. Claude Desktop: install the `.mcpb` from the release.
+The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command, a SessionStart status line, and a PreToolUse hook that reminds Claude to use `container_run` when a Bash command runs `docker run`/`build`/`exec`/`compose` or opens Docker Desktop (a reminder only; it never blocks the command). Claude Desktop: install the `.mcpb` from the release.
 
 ## Requirements
 

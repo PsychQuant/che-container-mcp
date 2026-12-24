@@ -1,0 +1,177 @@
+#!/bin/bash
+# Tests for plugin/hooks/docker-reminder.sh (PreToolUse, matcher Bash) and the Docker lines of
+# plugin/hooks/check-mcp.sh (SessionStart) — che-container-mcp#1.
+#
+# What the hooks must do:
+# - docker-reminder.sh: when a Bash command runs `docker run|build|exec|compose` or opens Docker
+#   Desktop (`open -a Docker`, `open …/Docker.app`), print a PreToolUse additionalContext reminder
+#   that points to container_run. It only reminds: exit 0, no permissionDecision. Silent for
+#   commands that only mention docker (`grep docker README.md`, `echo docker`), for unreadable
+#   input, and when the `container` CLI is not installed.
+# - check-mcp.sh: when the `container` CLI is installed, one more line says Linux container work
+#   uses container_run, not Docker Desktop; no such line when the CLI is missing.
+#
+# Hermetic: CHE_CONTAINER_CLI points both hooks at a fake `container` (a shell script), HOME is a
+# temp dir so check-mcp.sh finds no binary and makes no network call.
+# Run: bash scripts/tests/docker-reminder-hook-test.sh
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+HOOK="$PROJECT_DIR/plugin/hooks/docker-reminder.sh"
+STATUS_HOOK="$PROJECT_DIR/plugin/hooks/check-mcp.sh"
+HOOKS_JSON="$PROJECT_DIR/plugin/hooks/hooks.json"
+SKILL="$PROJECT_DIR/plugin/skills/container-jobs/SKILL.md"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/docker-reminder-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+PASS=0
+FAIL=0
+ok()  { echo "✓ $1"; PASS=$((PASS+1)); }
+bad() { echo "✗ $1"; FAIL=$((FAIL+1)); }
+
+# A fake `container` CLI: `system status --format json` reports running, `--version` a version.
+FAKE_CLI="$TMP/bin/container"
+mkdir -p "$TMP/bin" "$TMP/home"
+cat > "$FAKE_CLI" <<'EOF'
+#!/bin/bash
+case "$*" in
+    "system status --format json") echo '{"status":"running"}' ;;
+    --version) echo "container CLI version 1.7.1" ;;
+esac
+EOF
+chmod +x "$FAKE_CLI"
+MISSING_CLI="$TMP/bin/no-such-container"
+
+# run_hook <cli path> <command> — feeds the hook a PreToolUse JSON for a Bash call; sets OUT and RC.
+run_hook() {
+    local input
+    input=$(python3 -c 'import json,sys; print(json.dumps({"session_id": "t", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))' "$2")
+    if [ ! -f "$HOOK" ]; then OUT=""; RC=127; return; fi
+    OUT=$(printf '%s' "$input" | CHE_CONTAINER_CLI="$1" bash "$HOOK" 2>/dev/null)
+    RC=$?
+}
+
+reminds() {
+    run_hook "$FAKE_CLI" "$1"
+    if [ "$RC" -ne 0 ]; then bad "reminds: $1 (exit $RC)"; return; fi
+    if printf '%s' "$OUT" | python3 -c '
+import json, sys
+o = json.load(sys.stdin)["hookSpecificOutput"]
+assert o["hookEventName"] == "PreToolUse"
+assert "container_run" in o["additionalContext"]
+assert "permissionDecision" not in o
+' 2>/dev/null; then ok "reminds: $1"; else bad "reminds: $1 (output: ${OUT:-<none>})"; fi
+}
+
+silent() {
+    run_hook "${2:-$FAKE_CLI}" "$1"
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "silent${2:+ (no CLI)}: $1"
+    else bad "silent${2:+ (no CLI)}: $1 (exit $RC, output: ${OUT:-<none>})"; fi
+}
+
+echo "== docker-reminder.sh: commands that remind"
+reminds 'docker run --rm -v "$PWD":/src:ro swift:6.0.3-noble bash -c "swift build && swift test"'
+reminds 'docker build -t app .'
+reminds 'docker exec -it app bash'
+reminds 'docker compose up -d'
+reminds 'docker-compose up'
+reminds 'docker container run --rm alpine true'
+reminds 'docker buildx build .'
+reminds '/usr/local/bin/docker run --rm alpine true'
+reminds 'docker --context desktop-linux run --rm alpine true'
+reminds 'cd /tmp/proj && docker run --rm alpine true'
+reminds 'DOCKER_BUILDKIT=1 docker build .'
+reminds 'sudo docker run --rm alpine true'
+reminds 'caffeinate -i docker run --rm alpine true'
+reminds 'IMG=$(docker build -q .)'
+reminds "bash -c 'docker run --rm alpine true'"
+reminds "bash -lc 'docker build .'"
+reminds 'make check; docker run --rm alpine true | tee log'
+reminds 'open -a Docker'
+reminds 'open -a "Docker"'
+reminds 'open -a Docker.app'
+reminds 'open -ga Docker'
+reminds 'open /Applications/Docker.app'
+reminds 'open -b com.docker.docker'
+reminds 'open -a "Docker Desktop"'
+reminds 'if true; then docker run --rm alpine true; fi'
+reminds 'if docker build .; then echo ok; fi'
+reminds 'if false; then :; elif true; then docker run x; fi'
+reminds 'if false; then :; else docker run x; fi'
+reminds 'for i in 1; do docker run x; done'
+reminds 'while true; do docker exec app true; done'
+reminds 'until false; do docker compose up; done'
+reminds '{ docker run x; }'
+reminds '! docker run x'
+reminds '( docker run x )'
+reminds 'sudo -u root docker run --rm alpine true'
+reminds 'nice -n 5 docker run --rm alpine true'
+reminds 'timeout 600 docker run --rm alpine true'
+reminds 'timeout -s KILL 600 docker build .'
+
+echo "== docker-reminder.sh: commands that stay silent"
+silent 'grep docker README.md'
+silent 'echo docker'
+silent 'echo "docker run"'
+silent 'git commit -m "docker run is replaced by container_run"'
+silent 'docker ps'
+silent 'docker images'
+silent 'docker version'
+silent 'cat Dockerfile'
+silent 'open README.md'
+silent 'open -a Safari https://docker.com'
+silent 'ls'
+silent 'rg "docker build" docs/'
+silent 'if true; then echo docker run; fi'
+silent 'timeout 600 echo docker run'
+silent 'sudo -u docker ls'
+
+echo "== docker-reminder.sh: no container CLI"
+silent 'docker run --rm alpine true' "$MISSING_CLI"
+silent 'open -a Docker' "$MISSING_CLI"
+silent 'docker compose up' "$MISSING_CLI"
+
+echo "== docker-reminder.sh: bad input"
+if [ -f "$HOOK" ]; then
+    OUT=$(printf 'not json' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>&1); RC=$?
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "unreadable input: silent, exit 0"; else bad "unreadable input (exit $RC, output: $OUT)"; fi
+    OUT=$(printf '{"tool_name":"Bash","tool_input":{}}' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>&1); RC=$?
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "no command field: silent, exit 0"; else bad "no command field (exit $RC, output: $OUT)"; fi
+    OUT=$(printf '{"tool_input":{"command":"docker run \\"x"}}' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>&1); RC=$?
+    if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qF container_run; then ok "unbalanced quote: still reminds"; else bad "unbalanced quote (exit $RC, output: $OUT)"; fi
+else
+    bad "hook missing: $HOOK"
+fi
+
+echo "== registration"
+if [ -x "$HOOK" ]; then ok "docker-reminder.sh is executable"; else bad "docker-reminder.sh is not executable"; fi
+if python3 -c '
+import json, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+entries = hooks.get("PreToolUse", [])
+assert any(e.get("matcher") == "Bash" and any(h.get("command", "").endswith("/hooks/docker-reminder.sh") for h in e.get("hooks", [])) for e in entries)
+assert any(h.get("command", "").endswith("/hooks/check-mcp.sh") for e in hooks["SessionStart"] for h in e["hooks"])
+' "$HOOKS_JSON" 2>/dev/null; then ok "hooks.json registers PreToolUse (Bash) → docker-reminder.sh, keeps SessionStart"
+else bad "hooks.json does not register docker-reminder.sh under PreToolUse with matcher Bash"; fi
+
+echo "== check-mcp.sh (SessionStart)"
+OUT=$(HOME="$TMP/home" CHE_CONTAINER_CLI="$FAKE_CLI" bash "$STATUS_HOOK" 2>/dev/null)
+if printf '%s' "$OUT" | grep -qF "container service running"; then ok "status: fake CLI reports running"; else bad "status: fake CLI not used (output: $OUT)"; fi
+if printf '%s' "$OUT" | grep -F "container_run" | grep -qF "Docker Desktop"; then ok "status: CLI present → container_run / not Docker Desktop line"
+else bad "status: no container_run / Docker Desktop line when the CLI is present (output: $OUT)"; fi
+OUT=$(HOME="$TMP/home" CHE_CONTAINER_CLI="$MISSING_CLI" bash "$STATUS_HOOK" 2>/dev/null)
+if printf '%s' "$OUT" | grep -qF "Docker Desktop"; then bad "status: Docker Desktop line printed without the CLI (output: $OUT)"
+else ok "status: CLI missing → no container_run line"; fi
+
+echo "== container-jobs skill description"
+DESC=$(sed -n 's/^description: //p' "$SKILL")
+for phrase in 'docker run' 'CI parity' 'swift:6.0.3-noble'; do
+    if printf '%s' "$DESC" | grep -qF -- "$phrase"; then ok "description mentions '$phrase'"; else bad "description lacks '$phrase'"; fi
+done
+if grep -qF -- '-v <repo>:/src:ro' "$SKILL" && grep -qF 'source_dir' "$SKILL"; then ok "skill maps docker run -v … :/src:ro to source_dir"
+else bad "skill has no docker run → container_run mapping"; fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
