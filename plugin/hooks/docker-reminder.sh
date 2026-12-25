@@ -1,9 +1,14 @@
 #!/bin/bash
 # PreToolUse (Bash) hook for che-container-mcp: when a command runs `docker run`, `docker build`,
-# `docker exec` or `docker compose`, or opens Docker Desktop (`open -a Docker`, `open -a "Docker Desktop"`, `open …/Docker.app`),
-# add a reminder to the tool call that this machine has Apple's `container` and that Linux container
-# work goes through container_run. It only reminds: it never blocks the command and never asks for
-# permission (no permissionDecision is returned).
+# `docker exec` or `docker compose`, or opens Docker Desktop (`open -a Docker`, `open -a "Docker Desktop"`,
+# `open …/Docker.app`, `open -b com.docker.docker`, `docker desktop start|restart`, or `osascript`
+# that tells, launches, activates or runs the application Docker / Docker Desktop), add a reminder
+# to the tool call that this machine has Apple's `container`. The reminder depends on the command:
+# `docker run` (and `docker container run`) points to container_run; build, exec and compose, which
+# the plugin's tools cannot do, say so and that Docker needs the user's authorization; opening
+# Docker Desktop says not to. It only reminds: it never blocks the command and never asks for
+# permission (no permissionDecision is returned). Claude Code hands the reminder to the model with
+# the command's result, so it arrives after the command has already run.
 #
 # Shell keywords (`if … then`, `do`, `{`, `!`), variable assignments and wrappers (`sudo -u root`,
 # `nice -n 5`, `timeout 600`, `env`, `xargs`) in front of the command are skipped.
@@ -14,13 +19,24 @@
 #
 # Silent when the `container` CLI is not installed (there is nothing to point to), when the input
 # cannot be read, and for commands that only mention docker (`grep docker README.md`, `echo docker`).
-# CHE_CONTAINER_CLI overrides the CLI path (the tests use it); the default matches check-mcp.sh.
-CONTAINER_CLI="${CHE_CONTAINER_CLI:-/usr/local/bin/container}"
-[[ -x "$CONTAINER_CLI" ]] || exit 0
+# The CLI is the one the MCP server uses: CHE_CONTAINER_CLI (the tests use it), else `container_path`
+# from the server's config.json, else /usr/local/bin/container (container-cli.sh, shared with check-mcp.sh).
+#
+# Every Bash call runs this hook, so input without "ocker" (every form it reminds about contains
+# it) ends here in bash, without starting Python. Input with a JSON \u escape goes on to Python,
+# which decodes it before looking.
+INPUT=$(cat)
+case "$INPUT" in
+    *ocker*|*'\u'*) ;;
+    *) exit 0 ;;
+esac
+. "$(dirname "${BASH_SOURCE[0]}")/container-cli.sh" 2>/dev/null || exit 0
+resolve_container_cli
+container_cli_usable || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
 # -I: the hook runs in the session's working directory; take modules only from the Python install.
-CONTAINER_CLI="$CONTAINER_CLI" python3 -I -c '
+printf '%s' "$INPUT" | CONTAINER_CLI="$CONTAINER_CLI" python3 -I -c '
 import json, os, re, sys
 
 try:
@@ -38,11 +54,18 @@ PLAIN = re.compile(r"[^;&|()<>\n`\\\"\x27 \t\r]+")
 PLAIN_QUOTED = re.compile(r"[^\"\\$`]+")
 BACKTICKS = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
 # For text whose quotes are not balanced.
-RAW_DOCKER = re.compile(r"(?:^|[\s;&|(`])docker\s+(run|build|exec|compose)\b")
+RAW_DOCKER = re.compile(r"(?:^|[\s;&|(`])docker\s+(run|build|exec|compose|desktop\s+(?:start|restart))\b")
+RAW_OSASCRIPT = re.compile(r"(?:^|[\s;&|(`])osascript\b")
 RAW_OPEN = re.compile(r"(?:^|[\s;&|(`])open\s+(?:-\S+\s+)*?(?:"
                       r"-[A-Za-z]*a\s+[\"\x27]?(?:[^\s;&|]*/)?(?i:docker)(?![\w-])|"
                       r"-b\s+[\"\x27]?(?i:com\.docker\.docker)\b|"
                       r"[\"\x27]?(?:[^\s;&|]*/)?(?i:docker(?:\\?\sdesktop)?\.app)\b)")
+# AppleScript or JavaScript that starts Docker Desktop: tell / launch / activate / run application
+# "Docker" (or "Docker Desktop", or id "com.docker.docker"), Application("Docker") in JXA.
+# `tell application "Docker" to quit` does not start it.
+OSA_DOCKER = re.compile(r"(?i)(?:\b(?:tell|launch|activate|run|open)\s+(?:the\s+)?application\s+(?:id\s+)?"
+                        r"|\bApplication\s*\(\s*)[\"\x27](?:docker(?:\s+desktop)?|com\.docker\.docker)[\"\x27]"
+                        r"(?!\s+to\s+quit\b)")
 WRAPPERS = {"sudo", "time", "exec", "command", "nohup", "env", "caffeinate", "nice", "xargs", "timeout"}
 # Wrapper options that take a value (`sudo -u root`, `nice -n 5`), and wrappers that take one
 # positional argument before the command (`timeout 600 docker run`).
@@ -57,7 +80,9 @@ KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "!"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 DOCKER_SUBCOMMANDS = {"run", "build", "exec", "compose"}
 # docker container run|exec, docker image build, docker buildx build are the same operations.
-DOCKER_GROUPS = {"container": {"run", "exec"}, "image": {"build"}, "buildx": {"build"}}
+# docker desktop start|restart opens Docker Desktop.
+DOCKER_GROUPS = {"container": {"run", "exec"}, "image": {"build"}, "buildx": {"build"},
+                 "desktop": {"start", "restart"}}
 DOCKER_VALUE_OPTIONS = {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level",
                         "--tlscacert", "--tlscert", "--tlskey"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -170,7 +195,11 @@ def commands(text):
         # Unbalanced quotes: fall back to a plain pattern on the raw text.
         m = RAW_DOCKER.search(text)
         if m:
-            return [["docker", m.group(1)]]
+            return [["docker"] + m.group(1).split()]
+        if RAW_OSASCRIPT.search(text):
+            m = OSA_DOCKER.search(text)
+            if m:
+                return [["osascript", "-e", m.group(0)]]
         return [["open", "-a", "Docker"]] if RAW_OPEN.search(text) else []
     for body in bodies:
         # Here-document lines may be a script that this command writes or runs.
@@ -207,6 +236,10 @@ def open_hit(args):
             return "open Docker.app"
     return None
 
+def osascript_hit(args):
+    scripts = [args[j + 1] for j, arg in enumerate(args[:-1]) if arg == "-e"]
+    return "osascript (Docker Desktop)" if OSA_DOCKER.search("\n".join(scripts)) else None
+
 def find(text, depth=0):
     for seg in commands(text):
         i, wrapper, positional = 0, None, 0
@@ -234,6 +267,8 @@ def find(text, depth=0):
             hit = "docker-compose"
         elif word == "open":
             hit = open_hit(args)
+        elif word == "osascript":
+            hit = osascript_hit(args)
         elif word in SHELLS and depth < 3:
             # bash -c '…', bash -lc '…': look inside the command string.
             k = next((n for n, a in enumerate(args) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)), None)
@@ -249,14 +284,33 @@ hit = find(command)
 if not hit:
     sys.exit(0)
 cli = os.environ["CONTAINER_CLI"]
+# Every reminder keeps these two sentences.
+NO_DESKTOP = "Do not start Docker Desktop: it can stop at a screen that waits for a person. "
+if hit in ("docker run", "docker container run"):
+    advice = (
+        "For Linux container work use che-container-mcp'"'"'s container_run (follow the container-jobs "
+        "skill) instead of Docker. " + NO_DESKTOP +
+        "A project doc that says `docker run` translates to container_run: the image stays the image, "
+        "`-v <repo>:/src:ro` becomes source_dir (without `:ro`, add source_writable: true), "
+        "`bash -c '"'"'…'"'"'` becomes command [\"bash\", \"-c\", \"…\"] and `sh -c '"'"'…'"'"'` becomes "
+        "[\"sh\", \"-c\", \"…\"] (keep the shell the line uses), `-e K=V` becomes env; the skill lists "
+        "the other options. Use Docker only if `container` is unavailable and the user authorized "
+        "Docker for this run. ")
+elif hit.startswith(("open", "osascript", "docker desktop")):
+    advice = (
+        NO_DESKTOP + "For Linux container work use che-container-mcp'"'"'s container_run (follow the "
+        "container-jobs skill). Use Docker only if `container` is unavailable and the user authorized "
+        "Docker for this run. ")
+else:
+    # build, exec, compose: no che-container-mcp tool does these.
+    advice = (
+        "che-container-mcp'"'"'s tools cannot do this: container_run starts one command in a new "
+        "container, and no tool builds an image, runs a command in a running container or runs "
+        "compose. " + NO_DESKTOP + "Tell the user what this step needs, and use Docker only if the "
+        "user authorized Docker for this run. ")
 message = (
     "che-container-mcp reminder: this command uses `" + hit + "`, but this machine has Apple'"'"'s "
-    "`container` CLI (" + cli + "). For Linux container work use che-container-mcp'"'"'s "
-    "container_run (follow the container-jobs skill) instead of Docker, and do not start Docker "
-    "Desktop: it can stop at a screen that waits for a person. A project doc that says `docker run` "
-    "translates to container_run: the image stays the image, `-v <repo>:/src:ro` becomes "
-    "source_dir, `bash -c '"'"'…'"'"'` becomes command [\"bash\", \"-c\", \"…\"], `-e K=V` becomes env. "
-    "Use Docker only if `container` is unavailable and the user authorized Docker for this run. "
+    "`container` CLI (" + cli + "). " + advice +
     "This is a reminder only; the command was not blocked."
 )
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": message}}))

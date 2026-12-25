@@ -35,14 +35,20 @@ A project's docs often give the Linux step as a `docker run` line. Run it with `
 |---|---|
 | the image, e.g. `swift:6.0.3-noble` | `image` (first `container_image_ensure` it) |
 | `-v <repo>:/src:ro` (or `-v "$PWD":/src:ro`) | `source_dir` = the repo's absolute path, mounted read-only at `/src` |
+| `-v <repo>:/src` (no `:ro`: the step writes into the repo) | `source_dir` and `source_writable: true` |
 | `-v <dir>:/out` (a writable mount) | `output_dir`, mounted at `/out` |
-| `bash -c '…'` / `sh -c '…'` | `command: ["bash", "-c", "…"]` |
+| `bash -c '…'` | `command: ["bash", "-c", "…"]` |
+| `sh -c '…'` | `command: ["sh", "-c", "…"]`: keep `sh`, many images (alpine, busybox) have no `bash` |
 | `-w <dir>` | `workdir` |
 | `-e K=V` | `env: {"K": "V"}` |
 | `--cpus N`, `-m 16g` | `cpus`, `memory` |
 | `--rm` | nothing: `container_job_result` deletes the container |
+| `-d` | nothing: every job runs detached; `container_run` returns `job_id` at once |
+| `--platform linux/amd64` | `platform` on `container_image_ensure` (it pulls that variant); `container_run` has no platform field |
+| `-p 8080:80` | no field: a job publishes no ports. A step that needs a port reachable from the Mac does not fit `container_run`; tell the user |
+| `--network <name>` | no field: the job uses the container service's default network |
 
-A mount at another path than `/src` or `/out` has no field: mount the repo as `source_dir` and `cd` or copy in the command. Docker is for when `container` is unavailable and the user authorized it for that run (see the last section). The plugin's PreToolUse hook reminds you of this when a Bash command runs `docker run`, `docker build`, `docker exec`, `docker compose` or opens Docker Desktop; it does not block the command.
+A mount at another path than `/src` or `/out` has no field: mount the repo as `source_dir` and `cd` or copy in the command. Docker is for when `container` is unavailable and the user authorized it for that run (see the last section). The plugin's PreToolUse hook reminds you of this when a Bash command runs `docker run`, `docker build`, `docker exec`, `docker compose` or opens Docker Desktop (`open -a Docker`, `docker desktop start`, `osascript`); it does not block the command, and the reminder reaches you with the command's result, after the command has run. For `docker build`, `docker exec` and `docker compose` there is no che-container-mcp tool (`container_run` starts one command in a new container): tell the user, and use Docker only if they authorize it for that run.
 
 ## Running a CI suite
 

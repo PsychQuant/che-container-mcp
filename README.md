@@ -20,7 +20,7 @@ Claude Code (the plugin downloads the notarized binary to `~/bin/CheContainerMCP
 
 On older Claude Code: `/plugin marketplace add PsychQuant/che-container-mcp`, then `/plugin install che-container-mcp@che-container-mcp`.
 
-The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command, a SessionStart status line, and a PreToolUse hook that reminds Claude to use `container_run` when a Bash command runs `docker run`/`build`/`exec`/`compose` or opens Docker Desktop (a reminder only; it never blocks the command). Claude Desktop: install the `.mcpb` from the release.
+The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command, a SessionStart status line, and a PreToolUse hook that reminds Claude when a Bash command runs `docker run`/`build`/`exec`/`compose` or opens Docker Desktop (`open -a Docker`, `open -a "Docker Desktop"`, `open …/Docker.app`, `open -b com.docker.docker`, `docker desktop start`/`restart`, or `osascript` that tells, launches, activates or runs the Docker application). For `docker run` it points to `container_run`; for build, exec and compose, which the tools cannot do, it says so and that Docker needs the user's authorization; for Docker Desktop it says not to start it. It is a reminder only: it never blocks the command, and Claude Code hands it to Claude with the command's result, so it arrives after the command has run. The hooks use the same `container` CLI as the server (`container_path` from the config below, else `/usr/local/bin/container`). Claude Desktop: install the `.mcpb` from the release.
 
 ## Requirements
 
@@ -84,7 +84,7 @@ Optional `~/Library/Application Support/che-container-mcp/config.json` (or `$CHE
 }
 ```
 
-Built-in defaults: 8 CPUs, 16G memory, `/src`, `/out`. A malformed file makes every tool return `config_invalid` — it never silently falls back.
+Built-in defaults: 8 CPUs, 16G memory, `/src`, `/out`. The plugin's hooks read `container_path` from the same file. A malformed file makes every tool return `config_invalid` — it never silently falls back.
 
 ## Job records
 

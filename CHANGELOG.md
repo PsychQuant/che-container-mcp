@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Plugin PreToolUse hook (`hooks/docker-reminder.sh`, matcher `Bash`): a command that runs `docker run`, `docker build`, `docker exec`, `docker compose` or opens Docker Desktop (`open -a Docker`, `open -b com.docker.docker`, `docker desktop start`, `osascript`) gets a reminder: `docker run` points to `container_run`; build, exec and compose say the tools cannot do them and that Docker needs the user's authorization; Docker Desktop is not to be started. It only reminds, never blocks, reaches the model after the command has run, and stays silent when the `container` CLI is not installed. Commands without "ocker" do not start Python. The Python in the plugin's hooks runs isolated from the working directory (`python3 -I`) (#1).
+- SessionStart status line says Linux container work uses `container_run`, not Docker Desktop, when the `container` CLI is installed; `container-jobs` skill gains trigger words (a documented `docker run`, CI parity, `swift:6.0.3-noble`) and a `docker run` → `container_run` translation table (#1).
+- Both plugin hooks use the `container` CLI the server uses: `container_path` from the config file, else `/usr/local/bin/container`; `CHE_CONTAINER_CLI` must name a regular executable file (#1).
+
 ## [0.1.0] - Unreleased
 
 ### Added
@@ -12,5 +20,3 @@
 - Idle-sleep assertion while jobs run, sleep/wake recording and `host_slept_during_job`.
 - Docker only with a single-call `allow_docker: true` while `container` is unavailable.
 - `--cli` mode, universal Developer ID build script and `.mcpb` manifest.
-- Plugin PreToolUse hook (`hooks/docker-reminder.sh`, matcher `Bash`): a command that runs `docker run`, `docker build`, `docker exec`, `docker compose` or opens Docker Desktop gets a reminder to use `container_run`. It only reminds, never blocks, and stays silent when the `container` CLI is not installed. The Python in the plugin's hooks runs isolated from the working directory (`python3 -I`) (#1).
-- SessionStart status line says Linux container work uses `container_run`, not Docker Desktop, when the `container` CLI is installed; `container-jobs` skill gains trigger words (a documented `docker run`, CI parity, `swift:6.0.3-noble`) and a `docker run` → `container_run` translation table (#1).

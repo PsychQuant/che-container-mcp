@@ -3,7 +3,10 @@
 # that on first spawn) and never starts the container service.
 BINARY="$HOME/bin/CheContainerMCP"
 REPO="PsychQuant/che-container-mcp"
-CONTAINER_CLI="${CHE_CONTAINER_CLI:-/usr/local/bin/container}"  # override for tests
+# The `container` CLI the MCP server uses: CHE_CONTAINER_CLI (tests), else `container_path` from
+# the server's config.json, else /usr/local/bin/container (see container-cli.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/container-cli.sh" 2>/dev/null || exit 0
+resolve_container_cli
 
 if [[ -x "$BINARY" ]]; then
     INSTALLED=$("$BINARY" --version </dev/null 2>/dev/null | awk '{print $NF}')
@@ -18,7 +21,7 @@ else
     echo "ℹ️  che-container-mcp not installed yet — the MCP wrapper downloads it from $REPO on first use"
 fi
 
-if [[ -x "$CONTAINER_CLI" ]]; then
+if container_cli_usable; then
     # perl alarm, not timeout(1): macOS has no timeout without GNU coreutils.
     # python3 -I: this runs in the session's working directory; take modules only from the Python install.
     STATUS=$(perl -e 'alarm 3; exec @ARGV' "$CONTAINER_CLI" system status --format json 2>/dev/null \
