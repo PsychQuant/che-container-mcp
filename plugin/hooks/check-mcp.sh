@@ -3,8 +3,9 @@
 # that on first spawn) and never starts the container service.
 BINARY="$HOME/bin/CheContainerMCP"
 REPO="PsychQuant/che-container-mcp"
-# The `container` CLI the MCP server uses: CHE_CONTAINER_CLI (tests), else `container_path` from
-# the server's config.json, else /usr/local/bin/container (see container-cli.sh).
+# The `container` CLI, found the way the MCP server finds it: `container_path` from the server's
+# config.json, else /usr/local/bin/container. CHE_CONTAINER_CLI comes first; only the hooks read
+# it (the tests use it). See container-cli.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/container-cli.sh" 2>/dev/null || exit 0
 resolve_container_cli
 

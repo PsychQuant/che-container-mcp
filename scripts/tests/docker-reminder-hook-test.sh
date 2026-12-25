@@ -8,13 +8,18 @@
 #   PreToolUse additionalContext reminder. `docker run` points to container_run with the
 #   translation; build/exec/compose say the plugin's tools cannot do it; opening Docker Desktop
 #   says not to. Every reminder keeps "do not start Docker Desktop" and "the user authorized Docker
-#   for this run". It only reminds: exit 0 (also when its Python fails), no permissionDecision.
+#   for this run"; the reminders for docker run and Docker Desktop keep "only if `container` is
+#   unavailable". build and exec name `container build` and `container exec`; a command that does
+#   several of these gets the advice for each. It only reminds: exit 0 (also when its Python
+#   fails), no permissionDecision.
 #   Silent for commands that only mention docker (`grep docker README.md`, `echo docker`), for
 #   unreadable input, and when the `container` CLI is not installed (not a regular executable
-#   file). Commands without "ocker" end in bash, without starting Python.
-# - Both hooks find the CLI the way the MCP server does: CHE_CONTAINER_CLI, else `container_path`
-#   in $CHE_CONTAINER_MCP_HOME/config.json or ~/Library/Application Support/che-container-mcp/config.json,
-#   else /usr/local/bin/container.
+#   file). A command without "ocker" ends in bash, without starting Python, even when the path,
+#   working directory or description in the input contains docker.
+# - Both hooks find the CLI the way the MCP server does: `container_path` in
+#   $CHE_CONTAINER_MCP_HOME/config.json or ~/Library/Application Support/che-container-mcp/config.json,
+#   else /usr/local/bin/container; CHE_CONTAINER_CLI (read only by the hooks) comes first. Each of
+#   the three counts only as an absolute path without a line break.
 # - check-mcp.sh: when the `container` CLI is installed, one more line says Linux container work
 #   uses container_run, not Docker Desktop; no such line when the CLI is missing.
 # - Both: their Python runs isolated (`python3 -I`), so files in the working directory, PYTHON*
@@ -85,6 +90,8 @@ context() {
 # The two sentences every reminder keeps.
 NO_DESKTOP="Do not start Docker Desktop: it can stop at a screen that waits for a person."
 AUTHORIZED="the user authorized Docker for this run"
+# The reminders for docker run and Docker Desktop keep the condition that container is unavailable.
+ONLY_IF_UNAVAILABLE="Use Docker only if \`container\` is unavailable and $AUTHORIZED."
 
 # says <kind> <command> — reminds, keeps both sentences, and gives the advice for its kind:
 # run (container_run and the translation), cannot (the plugin's tools cannot do it), desktop.
@@ -95,6 +102,9 @@ says() {
     if [ "$RC" -ne 0 ] || [ -z "$ctx" ]; then bad "$kind: $(label "$2") (exit $RC, output: ${OUT:-<none>})"; return; fi
     case "$ctx" in *"$NO_DESKTOP"*) ;; *) missing="$missing [no 'do not start Docker Desktop']" ;; esac
     case "$ctx" in *"$AUTHORIZED"*) ;; *) missing="$missing [no 'user authorized Docker']" ;; esac
+    case "$kind" in
+        run|desktop) case "$ctx" in *"$ONLY_IF_UNAVAILABLE"*) ;; *) missing="$missing [no 'only if container is unavailable']" ;; esac ;;
+    esac
     case "$kind" in
         run)     case "$ctx" in *"use che-container-mcp's container_run"*source_dir*source_writable*'["sh", "-c"'*) ;; *) missing="$missing [no container_run translation]" ;; esac
                  case "$ctx" in *"cannot do this"*) missing="$missing [says the tools cannot]" ;; esac ;;
@@ -253,8 +263,26 @@ reminds 'osascript -e "tell application \"Docker\" to activate"'
 reminds "osascript -l JavaScript -e 'Application(\"Docker\").activate()'"
 reminds "osascript -e 'tell application \"Docker\" to activate"
 reminds 'docker desktop start "x'
+reminds "osascript -e 'tell app \"Docker\" to activate'"
+reminds "osascript -e 'activate app \"Docker\"'"
+reminds "osascript -e 'tell app \"Docker Desktop\"' -e 'activate' -e 'end tell'"
+# Without -e or a script file, osascript reads its script from standard input.
+reminds $'osascript <<EOF\ntell application "Docker" to activate\nEOF'
+reminds $'osascript - <<\'EOF\'\ntell app "Docker" to activate\nEOF'
+reminds $'osascript <<-EOF\n\tactivate app "Docker"\n\tEOF'
+reminds $'osascript -l JavaScript <<EOF\nApplication("Docker").activate()\nEOF'
+reminds $'cat <<EOF | osascript\nlaunch application "Docker"\nEOF'
+reminds "osascript <<< 'tell app \"Docker\" to activate'"
 silent 'docker desktop status'
 silent "osascript -e 'tell application \"Docker\" to quit'"
+silent "osascript -e 'tell application \"Docker\"' -e quit -e 'end tell'"
+silent "osascript -e 'tell app \"Docker\"' -e 'quit' -e 'end tell'"
+silent $'osascript <<EOF\ntell application "Docker"\n  quit\nend tell\nEOF'
+silent $'osascript <<EOF\ntell application "Docker" to quit\nEOF'
+silent "osascript -l JavaScript -e 'Application(\"Docker\").quit()'"
+silent $'osascript cleanup.scpt <<EOF\ntell application "Docker" to activate\nEOF'
+silent $'cat > notes.txt <<EOF\ntell app "Docker" to activate\nEOF'
+silent "echo 'tell app \"Docker\" to activate'"
 silent "osascript -e 'tell application \"Finder\" to activate'"
 silent "osascript -e 'if application \"Docker\" is running then beep'"
 silent "echo 'tell application \"Docker\" to activate'"
@@ -275,6 +303,48 @@ says desktop 'open -b com.docker.docker'
 says desktop 'docker desktop start'
 says desktop "osascript -e 'tell application \"Docker\" to activate'"
 says desktop 'open -a Docker "x'
+says desktop "osascript -e 'tell app \"Docker\" to activate'"
+
+# has <test name> <command> <text>… — reminds and the reminder contains each text; "!text" must be absent.
+has() {
+    local name="$1" cmd="$2" ctx want missing=""
+    shift 2
+    run_hook "$FAKE_CLI" "$cmd"
+    ctx=$(context)
+    if [ "$RC" -ne 0 ] || [ -z "$ctx" ]; then bad "$name: $(label "$cmd") (exit $RC, output: ${OUT:-<none>})"; return; fi
+    for want in "$@"; do
+        case "$want" in
+            !*) case "$ctx" in *"${want#!}"*) missing="$missing [has '${want#!}']" ;; esac ;;
+            *)  case "$ctx" in *"$want"*) ;; *) missing="$missing [no '$want']" ;; esac ;;
+        esac
+    done
+    if [ -z "$missing" ]; then ok "$name: $(label "$cmd")"; else bad "$name: $(label "$cmd")$missing"; fi
+}
+
+echo "== docker-reminder.sh: build and exec name what Apple's container CLI has"
+has "build names container build" 'docker build -t app .' '`container build`' 'Dockerfile' '!`container exec`' '!Compose has no'
+has "buildx names container build" 'docker buildx build .' '`container build`'
+has "exec names container exec" 'docker exec -it app bash' '`container exec`' '!`container build`'
+has "container exec names container exec" 'docker container exec app true' '`container exec`'
+has "compose has no equivalent" 'docker compose up -d' 'Compose has no equivalent' '!`container build`' '!`container exec`'
+has "docker-compose has no equivalent" 'docker-compose up' 'Compose has no equivalent'
+
+echo "== docker-reminder.sh: a command with several uses gets the advice for each"
+has "build then run" 'docker build -t app . && docker run --rm app' \
+    '`docker build`, `docker run`' 'source_dir' 'source_writable' "$ONLY_IF_UNAVAILABLE" \
+    "tools cannot do this for \`docker build\`" '`container build`' "$NO_DESKTOP"
+has "run then exec" 'docker run -d --name app x; docker exec app true' \
+    '`docker run`, `docker exec`' 'source_dir' "tools cannot do this for \`docker exec\`" '`container exec`' '!`container build`'
+has "exec and open Docker" $'open -a Docker\ndocker exec app true' \
+    '`open -a Docker`, `docker exec`' "$ONLY_IF_UNAVAILABLE" "tools cannot do this for \`docker exec\`" '!source_dir'
+has "build, exec and compose" 'docker build . && docker exec a b && docker compose up' \
+    '`container build`' '`container exec`' 'Compose has no equivalent' '!source_dir'
+has "the same use twice is named once" 'docker run a; docker run b' '`docker run`, but' '!`docker run`, `docker run`'
+# The two sentences appear once each, whatever the mix.
+run_hook "$FAKE_CLI" 'docker build . && docker run x && open -a Docker'
+CTX=$(context)
+N_DESKTOP=$(printf '%s' "$CTX" | grep -oF "$NO_DESKTOP" | wc -l | tr -d ' ')
+if [ "$N_DESKTOP" = 1 ]; then ok "build, run and Docker Desktop: 'do not start Docker Desktop' once"; else bad "build, run and Docker Desktop: 'do not start Docker Desktop' $N_DESKTOP times"; fi
 
 echo "== docker-reminder.sh: no container CLI"
 silent 'docker run --rm alpine true' "$MISSING_CLI"
@@ -346,6 +416,53 @@ for bad_config in '{oops' '[]' '{"container_path": 3}' '{"container_path": ""}' 
     else bad "reminder: config $bad_config (exit $RC, output: $OUT)"; fi
 done
 
+echo "== the three paths count only when absolute and without a line break"
+# A working directory with a fake CLI and a config at relative paths: the hooks run in the
+# session's directory, so a relative path would pick these files.
+REL_DIR="$TMP/rel-cwd"
+mkdir -p "$REL_DIR/bin" "$REL_DIR/state"
+cp "$FAKE_CLI" "$REL_DIR/bin/container"
+# A CLI that leaves a marker when check-mcp.sh runs it.
+RAN_MARK="$TMP/cli-ran"
+RAN_CLI="$TMP/ran/bin/container"
+mkdir -p "$(dirname "$RAN_CLI")"
+printf '#!/bin/sh\n: > "%s"\n' "$RAN_MARK" > "$RAN_CLI"
+chmod +x "$RAN_CLI"
+write_config "$REL_DIR/state/config.json" "$RAN_CLI"
+# A real executable whose path has a newline.
+NL_CLI="$TMP/new"$'\n'"line/container"
+mkdir -p "$(dirname "$NL_CLI")"
+cp "$FAKE_CLI" "$NL_CLI"
+
+# not_used <test name> <rejected cli> — the reminder (if any) does not name that CLI.
+not_used() {
+    local ctx
+    ctx=$(context)
+    if [ "$RC" -ne 0 ]; then bad "$1 (exit $RC)"; return; fi
+    case "$ctx" in *"($2)"*) bad "$1 (the reminder names it: $(label "$ctx"))" ;; *) ok "$1" ;; esac
+}
+OUT=$(printf '%s' "$(hook_input 'docker run x')" | (cd "$REL_DIR" && env -u CHE_CONTAINER_MCP_HOME HOME="$TMP/home" CHE_CONTAINER_CLI=bin/container bash "$HOOK") 2>/dev/null); RC=$?
+not_used "reminder: a relative CHE_CONTAINER_CLI is ignored" "bin/container"
+OUT=$(printf '%s' "$(hook_input 'docker run x')" | env -u CHE_CONTAINER_MCP_HOME HOME="$TMP/home" CHE_CONTAINER_CLI="$NL_CLI" bash "$HOOK" 2>/dev/null); RC=$?
+not_used "reminder: a CHE_CONTAINER_CLI with a newline is ignored" "$NL_CLI"
+OUT=$(printf '%s' "$(hook_input 'docker run x')" | (cd "$REL_DIR" && env -u CHE_CONTAINER_CLI HOME="$TMP/home" CHE_CONTAINER_MCP_HOME=state bash "$HOOK") 2>/dev/null); RC=$?
+not_used "reminder: a relative CHE_CONTAINER_MCP_HOME is not read" "$RAN_CLI"
+write_config "$TMP/state-dir/config.json" "bin/container"
+OUT=$(printf '%s' "$(hook_input 'docker run x')" | (cd "$REL_DIR" && env -u CHE_CONTAINER_CLI HOME="$TMP/home" CHE_CONTAINER_MCP_HOME="$TMP/state-dir" bash "$HOOK") 2>/dev/null); RC=$?
+not_used "reminder: a relative container_path is ignored" "bin/container"
+write_config "$TMP/state-dir/config.json" "$NL_CLI"
+OUT=$(printf '%s' "$(hook_input 'docker run x')" | env -u CHE_CONTAINER_CLI HOME="$TMP/home" CHE_CONTAINER_MCP_HOME="$TMP/state-dir" bash "$HOOK" 2>/dev/null); RC=$?
+not_used "reminder: a container_path with a newline is ignored" "$NL_CLI"
+# check-mcp.sh runs the CLI: a relative CHE_CONTAINER_MCP_HOME must not make it run one from the
+# working directory's config.
+rm -f "$RAN_MARK"
+(cd "$REL_DIR" && env -u CHE_CONTAINER_CLI HOME="$TMP/home" CHE_CONTAINER_MCP_HOME=state bash "$STATUS_HOOK" >/dev/null 2>&1)
+if [ ! -e "$RAN_MARK" ]; then ok "status: a relative CHE_CONTAINER_MCP_HOME does not run the CLI its config names"
+else bad "status: a relative CHE_CONTAINER_MCP_HOME ran the CLI from the working directory's config"; fi
+OUT=$(cd "$REL_DIR" && env -u CHE_CONTAINER_MCP_HOME HOME="$TMP/home" CHE_CONTAINER_CLI=bin/container bash "$STATUS_HOOK" 2>/dev/null)
+if printf '%s' "$OUT" | grep -qF "container service running"; then bad "status: a relative CHE_CONTAINER_CLI was run (output: $OUT)"
+else ok "status: a relative CHE_CONTAINER_CLI is not run"; fi
+
 echo "== docker-reminder.sh: commands without \"ocker\" do not start Python"
 # A python3 first on PATH that leaves a marker shows whether the hook started Python.
 PY_MARK="$TMP/python-started"
@@ -369,6 +486,39 @@ starts_python no 'git status && make check'
 starts_python no 'open README.md'
 starts_python yes 'docker run x'
 starts_python yes 'grep docker README.md'
+starts_python yes 'echo "a \"docker\" b"'
+
+echo "== docker-reminder.sh: only the command field decides whether Python starts"
+# starts_python_json <yes|no> <name> <JSON input>
+starts_python_json() {
+    rm -f "$PY_MARK"
+    printf '%s' "$3" | PATH="$TMP/marking-python:$PATH" CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" >/dev/null 2>&1
+    if { [ "$1" = yes ] && [ -e "$PY_MARK" ]; } || { [ "$1" = no ] && [ ! -e "$PY_MARK" ]; }
+    then ok "python started: $1 for $2"; else bad "python started: expected $1 for $2"; fi
+}
+# full_input <command> <description> — the input Claude Code sends, with a session in a docker project.
+full_input() {
+    python3 -c 'import json,sys; print(json.dumps({"session_id": "t", "transcript_path": "/Users/u/.claude/projects/-Users-u-docker-proj/t.jsonl", "cwd": "/Users/u/docker-proj", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1], "description": sys.argv[2]}}, separators=(",", ":") if len(sys.argv) > 3 else None))' "$@"
+}
+starts_python_json no "ls in a docker project" "$(full_input 'ls -la' 'List files')"
+starts_python_json no "a description that says docker" "$(full_input 'make check' 'Build the docker image')"
+starts_python_json no "compact JSON in a docker project" "$(full_input 'make check' 'Run docker build' compact)"
+starts_python_json no 'a description with "command": "docker run"' "$(full_input 'ls' 'see "command": "docker run x"')"
+starts_python_json no "escaped quotes and backslashes in the command" "$(full_input 'echo "a\\" "b" \\' 'docker')"
+starts_python_json yes "docker in the command, docker project" "$(full_input 'docker run x' 'Run it')"
+starts_python_json yes "docker after an escaped quote" "$(full_input 'echo "\"" && docker run x' 'x')"
+starts_python_json yes "a JSON \\u escape anywhere" '{"cwd":"/p/docker","tool_input":{"command":"ls","description":"caf\u00e9"}}'
+starts_python_json yes "two command keys" '{"cwd":"/p/docker","tool_input":{"command":"ls"},"command":"ls"}'
+starts_python_json yes "a command that is not a string" '{"cwd":"/p/docker","tool_input":{"command":null}}'
+BIG=$(python3 -c 'import json; print(json.dumps({"cwd": "/p/docker", "tool_input": {"command": "x" * 70000}}))')
+starts_python_json yes "input over 64 KiB" "$BIG"
+# And the reminders still come with the full input.
+for cmd in 'docker run x' 'echo "a \"b\"" && docker run x' 'echo \\; docker build .'; do
+    OUT=$(full_input "$cmd" 'docker' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>/dev/null); RC=$?
+    if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qF container_run; then ok "full input reminds: $(label "$cmd")"; else bad "full input: $(label "$cmd") (exit $RC, output: ${OUT:-<none>})"; fi
+done
+OUT=$(full_input 'grep -r docker .' 'docker' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>/dev/null); RC=$?
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "full input silent: grep -r docker ."; else bad "full input: grep -r docker . (exit $RC, output: $OUT)"; fi
 # JSON may escape any character; Python decodes it before looking.
 OUT=$(printf '%s' '{"tool_input":{"command":"\u0064ocker run x"}}' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>/dev/null); RC=$?
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qF container_run; then ok "a JSON \\u escape still reminds"; else bad "a JSON \\u escape (exit $RC, output: ${OUT:-<none>})"; fi
@@ -474,6 +624,13 @@ else bad "skill: no row for -v without :ro → source_writable"; fi
 if table_row "sh -c" | grep -qF '["sh", "-c"' && ! table_row "sh -c" | grep -qF '["bash", "-c"'; then ok "skill: sh -c stays sh"
 else bad "skill: sh -c is not kept as sh"; fi
 if table_row "bash -c" | grep -qF '["bash", "-c"'; then ok "skill: bash -c stays bash"; else bad "skill: no bash -c row"; fi
+# container_run cannot choose an architecture, and platform does nothing for a local image.
+PLATFORM_ROW=$(table_row '--platform')
+case "$PLATFORM_ROW" in *"pulls that variant"*) bad "skill: --platform row says it pulls that variant" ;; *) ok "skill: --platform row does not promise that variant" ;; esac
+case "$PLATFORM_ROW" in *"cannot choose an architecture"*"already local"*"no effect"*"uname -m"*"tell the user"*) ok "skill: --platform row says to check uname -m"
+    ;; *) bad "skill: --platform row lacks: cannot choose, no effect when local, uname -m, tell the user ($PLATFORM_ROW)" ;; esac
+if grep -F 'docker build' "$SKILL" | grep -F '`container build`' | grep -F '`container exec`' | grep -qF 'Compose has no equivalent'
+then ok "skill: build and exec name container build and container exec"; else bad "skill: no container build / container exec for docker build / exec"; fi
 for option in '--platform' '-p ' '--network' '-d`'; do
     name=$(printf '%s' "$option" | tr -d '` ')
     if table_row "$option" >/dev/null; then ok "skill explains docker run $name"; else bad "skill does not explain docker run $name"; fi
