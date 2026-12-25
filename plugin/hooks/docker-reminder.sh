@@ -8,6 +8,10 @@
 # Shell keywords (`if … then`, `do`, `{`, `!`), variable assignments and wrappers (`sudo -u root`,
 # `nice -n 5`, `timeout 600`, `env`, `xargs`) in front of the command are skipped.
 #
+# The command text is read the way a shell reads it: quotes, comments, line continuations, and
+# $(…) or backticks inside double quotes. Here-document lines count as commands too (they may be a
+# script), except in a double-quoted $(…), where they are text (`git commit -m "$(cat <<EOF …)"`).
+#
 # Silent when the `container` CLI is not installed (there is nothing to point to), when the input
 # cannot be read, and for commands that only mention docker (`grep docker README.md`, `echo docker`).
 # CHE_CONTAINER_CLI overrides the CLI path (the tests use it); the default matches check-mcp.sh.
@@ -17,7 +21,7 @@ command -v python3 >/dev/null 2>&1 || exit 0
 
 # -I: the hook runs in the session's working directory; take modules only from the Python install.
 CONTAINER_CLI="$CONTAINER_CLI" python3 -I -c '
-import json, os, re, shlex, sys
+import json, os, re, sys
 
 try:
     data = json.load(sys.stdin)
@@ -28,6 +32,13 @@ if not isinstance(command, str) or "ocker" not in command:
     sys.exit(0)
 
 PUNCT = ";&|()<>\n`"
+QUOTE = "\x27"
+HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*((?:[^\s;&|()<>\"\x27\\]|\\.|\"[^\"\n]*\"|\x27[^\x27\n]*\x27)+)")
+PLAIN = re.compile(r"[^;&|()<>\n`\\\"\x27 \t\r]+")
+PLAIN_QUOTED = re.compile(r"[^\"\\$`]+")
+BACKTICKS = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
+# For text whose quotes are not balanced.
+RAW_DOCKER = re.compile(r"(?:^|[\s;&|(`])docker\s+(run|build|exec|compose)\b")
 WRAPPERS = {"sudo", "time", "exec", "command", "nohup", "env", "caffeinate", "nice", "xargs", "timeout"}
 # Wrapper options that take a value (`sudo -u root`, `nice -n 5`), and wrappers that take one
 # positional argument before the command (`timeout 600 docker run`).
@@ -47,23 +58,118 @@ DOCKER_VALUE_OPTIONS = {"-H", "--host", "-c", "--context", "--config", "-l", "--
                         "--tlscacert", "--tlscert", "--tlskey"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
-def tokens(text):
-    lex = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    return list(lex)
-
-def segments(toks):
-    seg = []
-    for tok in toks:
-        if tok and all(ch in PUNCT for ch in tok):
-            if seg:
-                yield seg
-            seg = []
-        else:
-            seg.append(tok)
+def scan(text, i=0, nested=False):
+    """Read shell text from i up to its end, or, when nested, up to the ")" that closes a $(…).
+    Returns the commands (lists of words, without quotes), the bodies of the here-documents, and
+    the index where it stopped. Raises ValueError when a quote or the $(…) is not closed.
+    Every character of PUNCT ends a command, so unquoted (…), $(…) and backticks need no more."""
+    segs, seg, word, bodies, heredocs, parens = [], [], None, [], [], 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            if text[i + 1:i + 2] != "\n":  # before a newline it continues the line
+                word = (word or "") + text[i + 1:i + 2]
+            i += 2
+        elif ch == QUOTE:
+            end = text.index(QUOTE, i + 1)
+            word = (word or "") + text[i + 1:end]
+            i = end + 1
+        elif ch == "\"":
+            part, inner, i = double_quoted(text, i + 1)
+            word = (word or "") + part
+            segs += inner
+        elif ch == "#" and word is None and text[i - 1:i] not in (")", "`"):
+            # A comment, up to but not including the newline. Inside a word, and after the end of
+            # a $(…) or backticks, "#" is an ordinary character.
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif PLAIN.match(text, i):
+            end = PLAIN.match(text, i).end()
+            word = (word or "") + text[i:end]
+            i = end
+        else:  # a blank or a character of PUNCT
+            if word is not None:
+                seg.append(word)
+                word = None
+            if ch in PUNCT and seg:
+                segs.append(seg)
+                seg = []
+            if ch == "\n" and heredocs:
+                # The bodies start on this line. Without its end line, "<<" was something else.
+                for dash, delimiter in heredocs:
+                    m = re.compile("^" + ("\t*" if dash else "") + re.escape(delimiter) + r"(?=\)|$)",
+                                   re.M).search(text, i + 1)
+                    if m:
+                        bodies.append(text[i + 1:m.start()])
+                        i = m.end()
+                heredocs = []
+                continue
+            if ch == "(":
+                parens += 1
+            elif ch == ")":
+                if nested and parens == 0:
+                    return segs, bodies, i + 1
+                parens -= 1
+            elif HEREDOC.match(text, i):
+                dash, delimiter = HEREDOC.match(text, i).groups()
+                heredocs.append((dash, re.sub(r"[\"\x27\\]", "", delimiter)))
+                i += 1
+            i += 1
+    if nested:
+        raise ValueError("unclosed $(")
+    if word is not None:
+        seg.append(word)
     if seg:
-        yield seg
+        segs.append(seg)
+    return segs, bodies, i
+
+def double_quoted(text, i):
+    """Read a double-quoted string from i, just after its opening quote. Returns its text, the
+    commands of the $(…) and backticks in it, and the index after its closing quote.
+    Here-documents in those are left out: they are text for another program, as in
+    git commit -m "$(cat <<EOF …)"."""
+    out, segs = "", []
+    while text[i:i + 1] != "\"":
+        if i >= len(text):
+            raise ValueError("unclosed double quote")
+        ch, plain = text[i], PLAIN_QUOTED.match(text, i)
+        if ch == "\\":
+            following = text[i + 1:i + 2]
+            if following in ("$", "`", "\"", "\\"):
+                out += following
+            elif following != "\n":
+                out += ch + following
+            i += 2
+            continue
+        if plain:
+            end = plain.end()
+        elif text.startswith("$(", i):
+            inner, _, end = scan(text, i + 2, nested=True)
+            segs += inner
+        elif ch == "`":
+            m = BACKTICKS.match(text, i)
+            if not m:
+                raise ValueError("unclosed backtick")
+            segs += scan(re.sub(r"\\([$`\\\"])", r"\1", m.group(1)))[0]
+            end = m.end()
+        else:
+            end = i + 1
+        out += text[i:end]
+        i = end
+    return out, segs, i + 1
+
+def commands(text):
+    """The commands in shell text, as lists of words."""
+    try:
+        segs, bodies, _ = scan(text)
+    except (ValueError, RecursionError):
+        # Unbalanced quotes: fall back to a plain pattern on the raw text.
+        m = RAW_DOCKER.search(text)
+        return [["docker", m.group(1)]] if m else []
+    for body in bodies:
+        # Here-document lines may be a script that this command writes or runs.
+        segs += commands(body)
+    return segs
 
 def is_docker_app(arg):
     name = os.path.basename(arg.rstrip("/"))
@@ -96,13 +202,7 @@ def open_hit(args):
     return None
 
 def find(text, depth=0):
-    try:
-        toks = tokens(text)
-    except ValueError:
-        # Unbalanced quotes: fall back to a plain pattern on the raw text.
-        m = re.search(r"(^|[\s;&|(`])docker\s+(run|build|exec|compose)\b", text)
-        return ("docker " + m.group(2)) if m else None
-    for seg in segments(toks):
+    for seg in commands(text):
         i, wrapper, positional = 0, None, 0
         while i < len(seg):
             tok = seg[i]

@@ -54,22 +54,25 @@ run_hook() {
     RC=$?
 }
 
+# A command on one line, for the test names.
+label() { printf '%s' "${1//$'\n'/\\n}"; }
+
 reminds() {
     run_hook "$FAKE_CLI" "$1"
-    if [ "$RC" -ne 0 ]; then bad "reminds: $1 (exit $RC)"; return; fi
+    if [ "$RC" -ne 0 ]; then bad "reminds: $(label "$1") (exit $RC)"; return; fi
     if printf '%s' "$OUT" | python3 -c '
 import json, sys
 o = json.load(sys.stdin)["hookSpecificOutput"]
 assert o["hookEventName"] == "PreToolUse"
 assert "container_run" in o["additionalContext"]
 assert "permissionDecision" not in o
-' 2>/dev/null; then ok "reminds: $1"; else bad "reminds: $1 (output: ${OUT:-<none>})"; fi
+' 2>/dev/null; then ok "reminds: $(label "$1")"; else bad "reminds: $(label "$1") (output: ${OUT:-<none>})"; fi
 }
 
 silent() {
     run_hook "${2:-$FAKE_CLI}" "$1"
-    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "silent${2:+ (no CLI)}: $1"
-    else bad "silent${2:+ (no CLI)}: $1 (exit $RC, output: ${OUT:-<none>})"; fi
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "silent${2:+ (no CLI)}: $(label "$1")"
+    else bad "silent${2:+ (no CLI)}: $(label "$1") (exit $RC, output: ${OUT:-<none>})"; fi
 }
 
 echo "== docker-reminder.sh: commands that remind"
@@ -128,6 +131,53 @@ silent 'rg "docker build" docs/'
 silent 'if true; then echo docker run; fi'
 silent 'timeout 600 echo docker run'
 silent 'sudo -u docker ls'
+
+echo "== docker-reminder.sh: comments end at the newline and start only where a word starts"
+reminds $'cd /proj  # repo root\ndocker run --rm swift:6.0.3-noble swift test'
+reminds $'sleep 1 # wait\nopen -a Docker'
+reminds $'# don\'t forget\nopen -a Docker'
+reminds $'make check  # don\'t stop\nopen -a Docker'
+reminds 'echo $#; docker run x'
+reminds 'curl http://a/#frag && docker run x'
+reminds 'echo ${#A}; docker compose up'
+reminds 'echo $(id)#x && docker run x'
+silent '# docker run x'
+silent $'ls  # later: docker run x; open -a Docker\nmake check'
+
+echo "== docker-reminder.sh: a backslash before the newline continues the line"
+reminds $'cd /tmp && \\\ndocker run x'
+reminds $'cd /tmp && \\\n  docker run x'
+reminds $'docker \\\n  run x'
+reminds $'docker run --rm \\\n  -v "$PWD":/src:ro \\\n  swift:6.0.3-noble swift test'
+silent $'echo \\\ndocker run x'
+
+echo "== docker-reminder.sh: command substitution inside double quotes"
+reminds 'IMG="$(docker build -q .)"'
+reminds 'echo "$(docker run x)"'
+reminds 'out="`docker run x`"'
+reminds 'echo "a ($(echo "b $(docker run x) c")) d"'
+reminds $'echo "$(cd /proj  # don\'t (\ndocker run x)"'
+reminds 'bash -c "echo \$(docker run x)"'
+reminds 'bash -c "echo \`docker run x\`"'
+reminds 'echo "$( (cd /tmp; pwd); docker run x)"'
+silent 'echo "$(git log -1) docker run x"'
+silent 'echo "\$(docker run x) \`docker run x\`"'
+silent "echo '\$(docker run x)'"
+
+echo "== docker-reminder.sh: here-documents"
+# Text for another program, given in a substitution: not a command.
+silent $'git commit -m "$(cat <<\'EOF\'\nfeat: it\'s "container" now :)\n\ndocker run x\n`docker build .`\nEOF\n)"'
+silent $'gh pr create --body "$(cat <<-EOF\n\tdon\'t\n\tdocker run x\n\tEOF\n)" && make check'
+reminds $'git commit -m "$(cat <<EOF\nit\'s done\nEOF\n)"\ndocker run x'
+# Elsewhere the lines still count: they may be a script that this command writes or runs.
+reminds $'cat > ci.sh <<\'EOF\'\ndocker run x\nEOF'
+reminds $'bash <<EOF\nopen -a Docker\nEOF'
+# Quotes in the lines do not reach the commands after them.
+reminds $'cat > notes.md <<EOF\nit\'s\nEOF\nopen -a Docker'
+reminds $'cat > notes.md <<EOF\nit\'s\nEOF\ndocker run x'
+reminds $'cat > notes.md <<EOF\nit\'s\nEOF\ndocker-compose up'
+reminds $'echo $((1<<3))\ndocker run x'
+reminds $'echo "$(cat <<<x\ndocker run y\nx\n)"'
 
 echo "== docker-reminder.sh: no container CLI"
 silent 'docker run --rm alpine true' "$MISSING_CLI"
