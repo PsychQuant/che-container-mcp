@@ -179,6 +179,15 @@ reminds $'cat > notes.md <<EOF\nit\'s\nEOF\ndocker-compose up'
 reminds $'echo $((1<<3))\ndocker run x'
 reminds $'echo "$(cat <<<x\ndocker run y\nx\n)"'
 
+echo "== docker-reminder.sh: unbalanced quotes fall back to a pattern"
+reminds 'docker run "x'
+reminds 'open -a Docker "x'
+reminds "open -ga 'Docker Desktop' 'x"
+reminds 'open /Applications/Docker.app "x'
+reminds 'open -b com.docker.docker "x'
+silent 'open -a Safari "x docker'
+silent 'grep docker "README.md'
+
 echo "== docker-reminder.sh: no container CLI"
 silent 'docker run --rm alpine true' "$MISSING_CLI"
 silent 'open -a Docker' "$MISSING_CLI"

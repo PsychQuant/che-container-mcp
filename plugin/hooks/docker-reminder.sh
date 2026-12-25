@@ -39,6 +39,10 @@ PLAIN_QUOTED = re.compile(r"[^\"\\$`]+")
 BACKTICKS = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
 # For text whose quotes are not balanced.
 RAW_DOCKER = re.compile(r"(?:^|[\s;&|(`])docker\s+(run|build|exec|compose)\b")
+RAW_OPEN = re.compile(r"(?:^|[\s;&|(`])open\s+(?:-\S+\s+)*?(?:"
+                      r"-[A-Za-z]*a\s+[\"\x27]?(?:[^\s;&|]*/)?(?i:docker)(?![\w-])|"
+                      r"-b\s+[\"\x27]?(?i:com\.docker\.docker)\b|"
+                      r"[\"\x27]?(?:[^\s;&|]*/)?(?i:docker(?:\\?\sdesktop)?\.app)\b)")
 WRAPPERS = {"sudo", "time", "exec", "command", "nohup", "env", "caffeinate", "nice", "xargs", "timeout"}
 # Wrapper options that take a value (`sudo -u root`, `nice -n 5`), and wrappers that take one
 # positional argument before the command (`timeout 600 docker run`).
@@ -165,7 +169,9 @@ def commands(text):
     except (ValueError, RecursionError):
         # Unbalanced quotes: fall back to a plain pattern on the raw text.
         m = RAW_DOCKER.search(text)
-        return [["docker", m.group(1)]] if m else []
+        if m:
+            return [["docker", m.group(1)]]
+        return [["open", "-a", "Docker"]] if RAW_OPEN.search(text) else []
     for body in bodies:
         # Here-document lines may be a script that this command writes or runs.
         segs += commands(body)
