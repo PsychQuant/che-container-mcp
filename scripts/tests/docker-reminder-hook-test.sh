@@ -10,6 +10,8 @@
 #   input, and when the `container` CLI is not installed.
 # - check-mcp.sh: when the `container` CLI is installed, one more line says Linux container work
 #   uses container_run, not Docker Desktop; no such line when the CLI is missing.
+# - Both: their Python runs isolated (`python3 -I`), so files in the working directory, PYTHON*
+#   variables and the user's site-packages do not affect them.
 #
 # Hermetic: CHE_CONTAINER_CLI points both hooks at a fake `container` (a shell script), HOME is a
 # temp dir so check-mcp.sh finds no binary and makes no network call.
@@ -163,6 +165,44 @@ else bad "status: no container_run / Docker Desktop line when the CLI is present
 OUT=$(HOME="$TMP/home" CHE_CONTAINER_CLI="$MISSING_CLI" bash "$STATUS_HOOK" 2>/dev/null)
 if printf '%s' "$OUT" | grep -qF "Docker Desktop"; then bad "status: Docker Desktop line printed without the CLI (output: $OUT)"
 else ok "status: CLI missing → no container_run line"; fi
+
+echo "== hooks run isolated from the working directory"
+# The hooks run in the session's directory. Files there (and PYTHON* variables, and the user's
+# site-packages) must not change what the hooks' Python does. Each planted module leaves a marker.
+MARKER="$TMP/planted-ran"
+plant() { mkdir -p "$(dirname "$1")"; printf 'open(%s, "w").close()\n' "\"$MARKER\"" > "$1"; }
+REMIND_INPUT='{"tool_name":"Bash","tool_input":{"command":"docker run x"}}'
+OTHER_INPUT='{"tool_name":"Bash","tool_input":{"command":"ls"}}'
+
+# isolated <name> <dir to run in> [VAR=value…] — the reminder hook neither runs the planted module
+# nor loses its reminder.
+isolated() {
+    local name="$1" dir="$2" out
+    shift 2
+    rm -f "$MARKER"
+    printf '%s' "$OTHER_INPUT" | (cd "$dir" && env CHE_CONTAINER_CLI="$FAKE_CLI" "$@" bash "$HOOK") >/dev/null 2>&1
+    out=$(printf '%s' "$REMIND_INPUT" | (cd "$dir" && env CHE_CONTAINER_CLI="$FAKE_CLI" "$@" bash "$HOOK") 2>/dev/null)
+    if [ -e "$MARKER" ]; then bad "docker-reminder.sh ran a planted module: $name"
+    elif ! printf '%s' "$out" | grep -qF container_run; then bad "docker-reminder.sh lost its reminder: $name"
+    else ok "docker-reminder.sh unaffected by $name"; fi
+}
+for module in json re shlex; do
+    plant "$TMP/cwd-$module/$module.py"
+    isolated "$module.py in the working directory" "$TMP/cwd-$module"
+done
+isolated "PYTHONPATH" "$TMP/home" PYTHONPATH="$TMP/cwd-json"
+USER_SITE=$(env -u PYTHONUSERBASE HOME="$TMP/user-home" python3 -m site --user-site)
+case "$USER_SITE" in
+    "$TMP"/*) plant "$USER_SITE/usercustomize.py"
+              isolated "a user site-packages" "$TMP/home" HOME="$TMP/user-home" ;;
+    *)        bad "user site is not below the temporary home: $USER_SITE" ;;
+esac
+
+rm -f "$MARKER"
+OUT=$(cd "$TMP/cwd-json" && HOME="$TMP/home" CHE_CONTAINER_CLI="$FAKE_CLI" bash "$STATUS_HOOK" 2>/dev/null)
+if [ -e "$MARKER" ]; then bad "check-mcp.sh ran a planted module: json.py in the working directory"
+elif ! printf '%s' "$OUT" | grep -qF "container service running"; then bad "check-mcp.sh lost the service status (output: $OUT)"
+else ok "check-mcp.sh unaffected by json.py in the working directory"; fi
 
 echo "== container-jobs skill description"
 DESC=$(sed -n 's/^description: //p' "$SKILL")

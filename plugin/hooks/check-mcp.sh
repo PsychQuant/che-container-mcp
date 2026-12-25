@@ -20,8 +20,9 @@ fi
 
 if [[ -x "$CONTAINER_CLI" ]]; then
     # perl alarm, not timeout(1): macOS has no timeout without GNU coreutils.
+    # python3 -I: this runs in the session's working directory; take modules only from the Python install.
     STATUS=$(perl -e 'alarm 3; exec @ARGV' "$CONTAINER_CLI" system status --format json 2>/dev/null \
-        | python3 -c 'import json,sys
+        | python3 -I -c 'import json,sys
 try: print(json.load(sys.stdin).get("status",""))
 except Exception: print("")' 2>/dev/null)
     case "$STATUS" in

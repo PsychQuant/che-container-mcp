@@ -15,7 +15,8 @@ CONTAINER_CLI="${CHE_CONTAINER_CLI:-/usr/local/bin/container}"
 [[ -x "$CONTAINER_CLI" ]] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-CONTAINER_CLI="$CONTAINER_CLI" python3 -c '
+# -I: the hook runs in the session's working directory; take modules only from the Python install.
+CONTAINER_CLI="$CONTAINER_CLI" python3 -I -c '
 import json, os, re, shlex, sys
 
 try:
