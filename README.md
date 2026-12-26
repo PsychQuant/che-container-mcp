@@ -20,7 +20,7 @@ Claude Code (the plugin downloads the notarized binary to `~/bin/CheContainerMCP
 
 On older Claude Code: `/plugin marketplace add PsychQuant/che-container-mcp`, then `/plugin install che-container-mcp@che-container-mcp`.
 
-The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command and a SessionStart status line. Claude Desktop: install the `.mcpb` from the release.
+The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_container__*`), a `container-jobs` skill, a `/container-status` command, a SessionStart status line, and a PreToolUse hook that reminds Claude when a Bash command runs `docker run`/`build`/`exec`/`compose` or opens Docker Desktop (`open -a Docker`, `open -a "Docker Desktop"`, `open …/Docker.app`, `open -b com.docker.docker`, `docker desktop start`/`restart`, or `osascript` whose script tells, launches, activates, runs or opens the application `Docker` or `Docker Desktop` (written `application` or `app`, by name or by id `com.docker.docker`), or calls `Application("Docker")` in JavaScript, unless the script only quits it; the script is read from `-e`, or, when there is no `-e` and no script file, from a here-document or here-string in the same command). For `docker run` it points to `container_run`; for build, exec and compose, which the tools cannot do, it says so, names `container build` and `container exec` of Apple's CLI to consider first (compose has no equivalent), and says that Docker needs the user's authorization; for Docker Desktop it says not to start it. A command that does several of these gets the advice for each. It is a reminder only: it never blocks the command, and Claude Code hands it to Claude with the command's result, so it arrives after the command has run. The hooks use the same `container` CLI as the server (`container_path` from the config below, else `/usr/local/bin/container`). Claude Desktop: install the `.mcpb` from the release.
 
 ## Requirements
 
@@ -84,7 +84,7 @@ Optional `~/Library/Application Support/che-container-mcp/config.json` (or `$CHE
 }
 ```
 
-Built-in defaults: 8 CPUs, 16G memory, `/src`, `/out`. A malformed file makes every tool return `config_invalid` — it never silently falls back.
+Built-in defaults: 8 CPUs, 16G memory, `/src`, `/out`. A malformed file makes every tool return `config_invalid`: the server never silently falls back. The plugin's hooks read `container_path` from the same file but do fall back: when the file is malformed or its `container_path` is missing, not a string, not an absolute path or has a line break, they use `/usr/local/bin/container` (they only remind; the error comes from the server). The hooks also use `/usr/local/bin/container` without reading any config file when `CHE_CONTAINER_MCP_HOME` is not an absolute path.
 
 ## Job records
 
