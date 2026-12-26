@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Changed
 
 - **The Mac may sleep while a job runs.** Its user decides that, not this server (#18). To keep it awake for jobs as before, set `"keep_awake": true` in `config.json`.
