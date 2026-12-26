@@ -19,7 +19,7 @@ public struct MountSpec: Codable, Equatable, Sendable {
         case readonly
     }
 
-    public var jsonObject: [String: Any] {
+    public var jsonObject: [String: any Sendable] {
         ["host_path": hostPath, "container_path": containerPath, "readonly": readonly]
     }
 }

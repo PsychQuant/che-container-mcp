@@ -1,6 +1,5 @@
 import CheMCPKit
 import Foundation
-import MCP
 
 /// The seven tools and their schemas (design: Implementation Contract → 工具介面).
 public enum ToolCatalog {
@@ -191,12 +190,12 @@ public final class ToolDispatcher: CLIToolExecutor, Sendable {
     /// The MCP `CallTool` answer: the JSON result, or the error envelope with `isError`.
     public func callTool(name: String, arguments: [String: Value]) async -> CallTool.Result {
         do {
-            return CallTool.Result(content: [.text(text: try await executeToolCall(name: name, arguments: arguments), annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(try await executeToolCall(name: name, arguments: arguments))])
         } catch {
             let sanitized = ErrorSanitizer.writeFailureLog(handler: "callTool", identifier: name, error: error)
             let envelope = ErrorEnvelope.make(for: error, sanitizedCode: sanitized)
             let text = (try? formatJSON(envelope)) ?? #"{"error":{"code":"internal_error","message":"internal_error"}}"#
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: true)
+            return CallTool.Result(content: [.text(text)], isError: true)
         }
     }
 }
@@ -212,13 +211,14 @@ public final class ContainerMCPServer: @unchecked Sendable {
     public init(dispatcher: ToolDispatcher) async {
         self.dispatcher = dispatcher
         server = Server(name: AppVersion.mcpServerName, version: AppVersion.current, capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListTools.self) { _ in ListTools.Result(tools: ToolCatalog.tools) }
-        await server.withMethodHandler(CallTool.self) { [dispatcher] params in
+        await server.setHandler(for: ListTools.self) { _, _ in ListTools.Result(tools: ToolCatalog.tools) }
+        await server.setHandler(for: CallTool.self) { [dispatcher] params, _ in
             await dispatcher.callTool(name: params.name, arguments: params.arguments ?? [:])
         }
     }
 
-    public func run() async throws {
+    /// Serves standard input and output until the input ends, and then ends the process.
+    public func run() async -> Never {
         let manager = dispatcher.manager
         await manager.reconcileRunning()
         let observer = SleepObserver { kind, date in
@@ -226,14 +226,12 @@ public final class ContainerMCPServer: @unchecked Sendable {
         }
         observer.start()
         self.observer = observer
-        let monitor = Task.detached {
+        Task.detached {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.monitorInterval * 1_000_000_000)
                 await manager.reconcileRunning()
             }
         }
-        defer { monitor.cancel() }
-        try await server.start(transport: StdioTransport())
-        await server.waitUntilCompleted()
+        await StdioServer.run(server)
     }
 }

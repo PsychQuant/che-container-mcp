@@ -42,12 +42,12 @@ final class FakeCommandRunner: CommandRunner, @unchecked Sendable {
     }
 
     func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) async throws -> CommandOutput {
-        lock.lock()
-        _calls.append(Call(executable: executable, arguments: arguments))
-        let error = errors.first { arguments.starts(with: $0.prefix) }?.error
-        let response = responses.first { arguments.starts(with: $0.prefix) }?.output
-        let gate = gatePrefix.map { arguments.starts(with: $0) } == true ? self.gate : nil
-        lock.unlock()
+        let (error, response, gate) = lock.withLock {
+            _calls.append(Call(executable: executable, arguments: arguments))
+            return (errors.first { arguments.starts(with: $0.prefix) }?.error,
+                    responses.first { arguments.starts(with: $0.prefix) }?.output,
+                    gatePrefix.map { arguments.starts(with: $0) } == true ? self.gate : nil)
+        }
         if let gate { await gate() }
         if let error { throw error }
         return response ?? CommandOutput(status: 0)

@@ -23,4 +23,4 @@ if arguments.contains("--cli") {
 }
 
 let server = await ContainerMCPServer(dispatcher: dispatcher)
-try await server.run()
+await server.run()

@@ -85,7 +85,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     }
 
     /// `host_slept_during_job` (spec: Report host sleep during a job).
-    public var hostSleptDuringJob: Any {
+    public var hostSleptDuringJob: any Sendable {
         if sleepEvents.contains(where: { $0.kind == .sleep }) { return true }
         return monitoringGap ? "unknown" : false
     }
