@@ -32,7 +32,8 @@
 # path, working directory or description that contains docker does not start Python. Bash cannot
 # always tell where that field is; then Python decides: input with a JSON \u escape (Python
 # decodes it before looking), with more or fewer than one "command" key, whose command is not a
-# plain string, or longer than 64 KiB (bash's pattern substitution slows down on long input).
+# plain string, or longer than 2 KiB (bash 3.2 of macOS is very slow at replacing text in a long
+# string: 5 KB with many quotes took seconds, more than starting Python).
 INPUT=$(cat)
 case "$INPUT" in
     *ocker*|*'\u'*) ;;
@@ -40,9 +41,9 @@ case "$INPUT" in
 esac
 # command_may_mention_docker — false only when the `command` field was found and has no "ocker".
 command_may_mention_docker() {
-    local bs='\' s rest key value count=0
+    local LC_ALL=C bs='\' s rest key value count=0  # LC_ALL=C: bytes are faster than characters
     case "$INPUT" in *'\u'*) return 0 ;; esac
-    [ "${#INPUT}" -le 65536 ] || return 0
+    [ "${#INPUT}" -le 2048 ] || return 0
     # Replace escaped backslashes, then escaped quotes: every '"' left is the edge of a JSON string,
     # so '"command"' followed by ':' is a key named command, and its value runs to the next '"'.
     s=${INPUT//"$bs$bs"/__}

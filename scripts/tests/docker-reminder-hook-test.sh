@@ -510,8 +510,28 @@ starts_python_json yes "docker after an escaped quote" "$(full_input 'echo "\"" 
 starts_python_json yes "a JSON \\u escape anywhere" '{"cwd":"/p/docker","tool_input":{"command":"ls","description":"caf\u00e9"}}'
 starts_python_json yes "two command keys" '{"cwd":"/p/docker","tool_input":{"command":"ls"},"command":"ls"}'
 starts_python_json yes "a command that is not a string" '{"cwd":"/p/docker","tool_input":{"command":null}}'
-BIG=$(python3 -c 'import json; print(json.dumps({"cwd": "/p/docker", "tool_input": {"command": "x" * 70000}}))')
-starts_python_json yes "input over 64 KiB" "$BIG"
+starts_python_json yes "input over 2 KiB" "$(full_input "$(printf '%02100d' 0)" 'x')"
+# bash 3.2 (macOS) is very slow at replacing text in a long string: with a higher limit a 5 KB
+# script written in a docker project took seconds. Every size must end well before the hook's
+# timeout (5 s in hooks.json).
+ends_in_time() {
+    local took
+    took=$(CHE_CONTAINER_CLI="$FAKE_CLI" python3 -c '
+import json, subprocess, sys
+command = sys.argv[2] * (int(sys.argv[3]) // len(sys.argv[2]))
+data = json.dumps({"cwd": "/p/docker", "tool_input": {"command": command}})
+try:
+    print("exit", subprocess.run(["bash", sys.argv[1]], input=data, capture_output=True, text=True, timeout=5).returncode)
+except subprocess.TimeoutExpired:
+    print("no end in 5 s")' "$HOOK" "$1" "$2")
+    if [ "$took" = "exit 0" ]; then ok "ends in time: $2 characters of $(label "$1")"; else bad "ends in time: $2 characters of $(label "$1") ($took)"; fi
+}
+for size in 800 1800 5000 20000 60000; do
+    ends_in_time '"' "$size"
+    ends_in_time '\' "$size"
+    ends_in_time '    print("value", data["name"])
+' "$size"
+done
 # And the reminders still come with the full input.
 for cmd in 'docker run x' 'echo "a \"b\"" && docker run x' 'echo \\; docker build .'; do
     OUT=$(full_input "$cmd" 'docker' | CHE_CONTAINER_CLI="$FAKE_CLI" bash "$HOOK" 2>/dev/null); RC=$?
