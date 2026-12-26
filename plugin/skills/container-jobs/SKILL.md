@@ -50,7 +50,7 @@ Create these tasks with `TaskCreate` before step 1 and mark each completed as it
 - **The image must contain `/bin/sh`.** It wraps the command to record the exit code; the image's ENTRYPOINT is replaced, so put the full command in `command`.
 - **`command` is an argv array**, not a shell string. Use `["sh", "-c", "a && b"]` for shell syntax.
 - **Mounts are validated before anything starts**: absolute, existing directories; not `/` or the home directory itself; source and output not nested in each other; no commas. A rejected mount returns `invalid_mount` and starts nothing.
-- **Sleep**: the server prevents idle sleep while a job runs, but not closing the lid or Maintenance Sleep. If `host_slept_during_job` is `true` or `"unknown"`, the elapsed time is not comparable with other runs.
+- **Sleep**: a job pauses while the Mac sleeps. The server leaves the sleep settings to the user. Before a job that runs longer than the Mac stays awake, tell the user, and name `"keep_awake": true` in the config and `caffeinate -i`. Do not switch it on yourself. If `host_slept_during_job` is `true` or `"unknown"`, the elapsed time is not comparable with other runs.
 - **Large downloads inside a container have been seen to stall.** Download big dependencies on the host into `source_dir` or `output_dir` and use them from there.
 - **Docker** is used only when a single `container_run` passes `allow_docker: true` and `container` is unavailable. Ask the user before passing it; the authorization covers that one call.
 - Errors are `{"error": {"code", "message"}}`; the code says what to do: `image_not_found` → `container_image_ensure`; `runtime_unavailable` → `container_status` with `start: true`; `job_not_finished` → `container_job_wait`.

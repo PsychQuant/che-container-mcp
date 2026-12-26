@@ -32,6 +32,8 @@ public struct ServerConfig: Sendable, Equatable {
     public var sourceMount: String
     public var outputMount: String
     public var workdir: String?
+    /// Whether the Mac is kept from sleeping while a job runs. Its user decides that, so it is off unless they set it.
+    public var keepAwake = false
 
     public static let builtIn = ServerConfig(
         containerPath: nil, dockerPath: nil, sourceDir: nil, outputDir: nil,
@@ -58,6 +60,12 @@ public struct ServerConfig: Sendable, Equatable {
         var config = ServerConfig.builtIn
         config.containerPath = try optionalString(root, "container_path")
         config.dockerPath = try optionalString(root, "docker_path")
+        if let value = root["keep_awake"] {
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                throw invalid("`keep_awake` must be true or false")
+            }
+            config.keepAwake = number.boolValue
+        }
         if let raw = root["defaults"] {
             guard let defaults = raw as? [String: Any] else { throw invalid("`defaults` must be an object") }
             config.sourceDir = try optionalString(defaults, "source_dir", prefix: "defaults.")

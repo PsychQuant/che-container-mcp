@@ -25,7 +25,7 @@ public struct RunRequest: Sendable, Equatable {
     }
 }
 
-/// Injected time so waits and the 60-second gap rule are testable.
+/// Injected time so waits are testable.
 public struct Clock: Sendable {
     public var now: @Sendable () -> Date
     public var sleep: @Sendable (TimeInterval) async throws -> Void
@@ -41,6 +41,8 @@ public struct Clock: Sendable {
 /// Owns job state: start, reconcile, status, wait, result, cancel (spec: container-jobs).
 public actor JobManager {
     public static let gapThreshold: TimeInterval = 60
+    /// How long a runtime that does not answer still counts as running its jobs, for `keep_awake`.
+    public static let silenceLimit: TimeInterval = 300
     public static let waitPollInterval: TimeInterval = 2
     public static let runningTailLines = 20
     /// How long a record may stay unlaunched before an unlisted container counts as lost:
@@ -52,17 +54,27 @@ public actor JobManager {
     let runner: CommandRunner
     let clock: Clock
     let power: PowerAssertion
+    let hostSleep: @Sendable () -> HostSleep
+    let monitorInterval: TimeInterval
+    /// The running jobs that this server keeps the Mac awake for. Empty without `keep_awake`.
+    private var keptAwakeFor: Set<String> = []
+    private var monitor: Task<Void, Never>?
+    /// Since when the runtime has not said whether a running job still runs.
+    private var silentSince: [String: Date] = [:]
     /// Overridable so tests can point Docker at a stub.
     let dockerLocator: @Sendable (ServerConfig) -> String?
     private var cachedVersion: (path: String, version: String)?
 
     public init(paths: StatePaths, runner: CommandRunner, clock: Clock = .system, power: PowerAssertion,
+                hostSleep: @escaping @Sendable () -> HostSleep = { .current() }, monitorInterval: TimeInterval = 15,
                 dockerLocator: @escaping @Sendable (ServerConfig) -> String? = { DockerJobRuntime.locate(config: $0) }) {
         self.paths = paths
         self.store = JobStore(paths: paths)
         self.runner = runner
         self.clock = clock
         self.power = power
+        self.hostSleep = hostSleep
+        self.monitorInterval = monitorInterval
         self.dockerLocator = dockerLocator
     }
 
@@ -165,7 +177,7 @@ public actor JobManager {
         let allMounts = mounts + [MountSpec(hostPath: stateDir, containerPath: MountPlanner.jobStateMount, readonly: false)]
         var record = JobRecord(jobId: id, containerName: id, runtime: runtime.kind, image: image, command: request.command,
                                mounts: mounts, cpus: cpus, memory: memory, workdir: workdir, envKeys: env.keys.sorted(),
-                               state: .running, startedAt: now, lastMonitoredAt: now)
+                               state: .running, startedAt: now, hostSleepAtStart: hostSleep(), lastMonitoredAt: now)
         try store.save(record)
 
         let spec = RunSpec(name: id, image: image, mounts: allMounts, cpus: cpus, memory: memory, workdir: workdir,
@@ -185,11 +197,11 @@ public actor JobManager {
             throw ContainerMCPError.cliFailed("job \(id) failed to start; \(runtime.kind.rawValue) run",
                                               status: output.status, stderr: output.stderrString)
         }
-        // Reload: a reconcile or a sleep event may have saved this record while `run -d` ran.
+        // Reload: a reconcile may have saved this record while `run -d` ran.
         record = (try? store.load(id)) ?? record
         record.launched = true
         try store.save(record)
-        power.setHeld(true)
+        keepAwake(config.keepAwake, for: [record])
         return [
             "job_id": id,
             "container_name": id,
@@ -217,9 +229,10 @@ public actor JobManager {
     /// consulted then.
     func reconcile(_ input: JobRecord, containers: [JobContainer]?, runtime: JobRuntime?) async -> JobRecord {
         var record = input
-        let now = clock.now()
+        let now = clock.now(), slept = hostSleep()
         if record.state == .running {
             if let (code, modified) = readExitCode(record.jobId) {
+                if let started = containers?.first(where: { $0.jobId == record.jobId })?.startedAt { record.startedAt = started }
                 noteGap(&record, until: min(modified, now))
                 record.state = .exited
                 record.exitCode = code
@@ -230,9 +243,7 @@ public actor JobManager {
                 if let container = containers.first(where: { $0.jobId == record.jobId }) {
                     if let started = container.startedAt { record.startedAt = started }
                     noteGap(&record, until: now)
-                    if container.running {
-                        record.lastMonitoredAt = now
-                    } else {
+                    if !container.running {
                         record.endedAt = now
                         record.endedAtSource = .observed
                         if let runtime { await captureLog(&record, runtime: runtime) }
@@ -248,7 +259,6 @@ public actor JobManager {
                 } else if record.launched != true, now.timeIntervalSince(record.startedAt) < Self.startTimeout {
                     // `run -d` has not returned yet: starting, not lost.
                     noteGap(&record, until: now)
-                    record.lastMonitoredAt = now
                 } else {
                     noteGap(&record, until: now)
                     record.state = .lost
@@ -258,10 +268,13 @@ public actor JobManager {
                     record.containerDeleted = true
                 }
             } else {
-                // The runtime cannot be listed right now; this server is still watching.
+                // The runtime cannot be listed right now.
                 noteGap(&record, until: now)
-                record.lastMonitoredAt = now
             }
+        }
+        if input.state == .running, record.state.isFinished {
+            // An observed end is only the moment somebody asked: a sleep before that may still be after the real end.
+            record.noteHostSleep(slept, end: record.endedAtSource == .exitCodeFile ? record.endedAt : .distantPast)
         }
         if record.state.isFinished, record.logPath == nil, !record.containerDeleted, let runtime, containers != nil {
             if containers?.contains(where: { $0.jobId == record.jobId }) == true {
@@ -271,8 +284,9 @@ public actor JobManager {
         return record
     }
 
+    /// Only for a record without `hostSleepAtStart`: 0.2.0 looked at each running job every 15 seconds.
     private func noteGap(_ record: inout JobRecord, until end: Date) {
-        if end.timeIntervalSince(record.lastMonitoredAt) > Self.gapThreshold { record.monitoringGap = true }
+        if record.hostSleepAtStart == nil, end.timeIntervalSince(record.lastMonitoredAt) > Self.gapThreshold { record.monitoringGap = true }
     }
 
     /// The container controls this file, so it is read only when it is a regular file of at most
@@ -320,34 +334,64 @@ public actor JobManager {
             }
             let listing = listings[record.runtime]!
             var fresh = await reconcile(record, containers: listing.containers, runtime: listing.runtime)
-            // A sleep event or the launch flag may have been saved while this reconcile awaited.
+            // Another server may have saved the record while this reconcile awaited.
             if let stored = try? store.load(record.jobId) {
                 if stored.sleepEvents.count > fresh.sleepEvents.count { fresh.sleepEvents = stored.sleepEvents }
                 if stored.launched == true { fresh.launched = true }
                 if stored.state.isFinished && !fresh.state.isFinished { fresh = stored }
             }
             if fresh != record { try? store.save(fresh) }
+            let silent = fresh.state == .running && listing.containers == nil
+            silentSince[record.jobId] = silent ? silentSince[record.jobId] ?? clock.now() : nil
             updated.append(fresh)
         }
-        updatePower()
+        keepAwake(config.keepAwake, for: updated)
         return updated
     }
 
-    /// Holds the assertion exactly while some job is running.
-    func updatePower() {
-        power.setHeld(store.loadAll().contains { $0.state == .running })
-    }
+    // MARK: - Keeping the Mac awake (only with `keep_awake`)
 
-    /// Startup and the 15-second monitor (spec: Hold an idle-sleep assertion while jobs run).
-    public func reconcileRunning() async {
-        _ = await refresh(store.loadAll().filter { $0.state == .running })
-    }
+    var isWatching: Bool { monitor != nil }
 
-    public func recordSleepEvent(_ kind: SleepEvent.Kind, at date: Date) {
-        for var record in store.loadAll() where record.state == .running {
-            record.sleepEvents.append(SleepEvent(kind: kind, at: date))
-            try? store.save(record)
+    /// Holds the assertion while one of these jobs runs, and lets go when the last one ended. Somebody has to notice that
+    /// end, so there is a timer, but only as long as the assertion is held, and it reads only these jobs.
+    private func keepAwake(_ wanted: Bool, for records: [JobRecord]) {
+        if !wanted { keptAwakeFor = [] }
+        for record in records where wanted {
+            if mayStillRun(record) { keptAwakeFor.insert(record.jobId) } else { keptAwakeFor.remove(record.jobId) }
         }
+        if power.isHeld != !keptAwakeFor.isEmpty { power.setHeld(!keptAwakeFor.isEmpty) }
+        if keptAwakeFor.isEmpty {
+            monitor?.cancel()
+            monitor = nil
+        } else if monitor == nil {
+            monitor = Task { [weak self, monitorInterval] in
+                while (try? await Task.sleep(for: .seconds(monitorInterval))) != nil, let self {
+                    await self.lookAtKeptJobs()
+                }
+            }
+        }
+    }
+
+    /// A job does not outlive the Mac being started again, and a runtime that stays silent says nothing about its jobs.
+    private func mayStillRun(_ record: JobRecord) -> Bool {
+        guard record.state == .running else { return false }
+        if let boot = record.hostSleepAtStart?.boot, boot != hostSleep().boot { return false }
+        return silentSince[record.jobId].map { clock.now().timeIntervalSince($0) < Self.silenceLimit } ?? true
+    }
+
+    private func lookAtKeptJobs() async {
+        let records = keptAwakeFor.sorted().compactMap { try? store.load($0) }
+        // A record that is gone, or a config that cannot be read, must not keep the Mac awake.
+        guard let config = try? config(), config.keepAwake, !records.isEmpty else { return keepAwake(false, for: []) }
+        keptAwakeFor.formIntersection(records.map(\.jobId))
+        _ = await refresh(records)
+    }
+
+    /// At the start of a server: jobs of a server that is gone still run, and the assertion went with that server.
+    public func takeOver() async {
+        guard (try? config().keepAwake) == true else { return }
+        _ = await refresh(store.loadAll().filter { $0.state == .running })
     }
 
     // MARK: - Status, wait, result, cancel
@@ -443,7 +487,7 @@ public actor JobManager {
         fields["log_path"] = record.logPath.map { $0 as any Sendable } ?? NSNull()
         fields["tail"] = logTail(record, lines: tailLines)
         fields["host_slept_during_job"] = record.hostSleptDuringJob
-        fields["sleep_events"] = record.sleepEvents.map { ["kind": $0.kind.rawValue, "at": ISO8601.format($0.at)] }
+        fields["host_slept_seconds"] = record.hostSleptSeconds.map { $0 as any Sendable } ?? NSNull()
         fields["container_deleted"] = record.containerDeleted
         if let cleanupError { fields["cleanup_error"] = cleanupError }
         return fields
@@ -475,6 +519,7 @@ public actor JobManager {
                 record.state = .cancelled
                 record.endedAt = clock.now()
                 record.endedAtSource = .observed
+                record.noteHostSleep(hostSleep(), end: nil)
                 if let (code, _) = readExitCode(record.jobId) {
                     record.exitCode = code
                     record.exitCodeSource = .file
@@ -487,7 +532,7 @@ public actor JobManager {
             }
             try store.save(record)
         }
-        updatePower()
+        keepAwake((try? config().keepAwake) ?? false, for: [record])
         var fields: [String: any Sendable] = [
             "job_id": record.jobId,
             "state": record.state.rawValue,

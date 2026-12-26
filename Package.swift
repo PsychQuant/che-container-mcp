@@ -33,7 +33,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CheContainerMCPTests",
-            dependencies: ["CheContainerMCPCore"],
+            dependencies: ["CheContainerMCPCore", "CheContainerMCP"],
             path: "Tests/CheContainerMCPTests",
             resources: [.copy("Fixtures")]
         )

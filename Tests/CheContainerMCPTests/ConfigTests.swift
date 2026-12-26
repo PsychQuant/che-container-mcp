@@ -20,7 +20,12 @@ struct ConfigTests {
         #expect(config.sourceMount == "/code" && config.outputMount == "/results" && config.effectiveWorkdir == "/code/sub")
     }
 
-    @Test(arguments: ["{not json", #"{"defaults":{"cpus":"8"}}"#, #"{"defaults":{"cpus":true}}"#, #"{"defaults":[]}"#, #"{"container_path":3}"#, "[]"])
+    @Test func `The Mac may sleep unless its user says otherwise`() throws {
+        #expect(try ServerConfig.parse(Data("{}".utf8)).keepAwake == false)
+        #expect(try ServerConfig.parse(Data(#"{"keep_awake":true}"#.utf8)).keepAwake)
+    }
+
+    @Test(arguments: ["{not json", #"{"defaults":{"cpus":"8"}}"#, #"{"defaults":{"cpus":true}}"#, #"{"defaults":[]}"#, #"{"container_path":3}"#, #"{"keep_awake":"yes"}"#, #"{"keep_awake":1}"#, "[]"])
     func `Malformed config is config_invalid`(text: String) {
         let error = #expect(throws: ContainerMCPError.self) { try ServerConfig.parse(Data(text.utf8)) }
         #expect(error?.kind == .configInvalid)
