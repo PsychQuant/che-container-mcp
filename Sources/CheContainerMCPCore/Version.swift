@@ -2,7 +2,7 @@ import Foundation
 
 /// Version and identity. `mcpServerName` must equal `mcpb/manifest.json` `name`.
 public enum AppVersion {
-    public static let current = "0.2.0"
+    public static let current = "0.3.0"
     public static let name = "CheContainerMCP"
     public static let mcpServerName = "che-container-mcp"
     public static let displayName = "Apple container MCP Server"
