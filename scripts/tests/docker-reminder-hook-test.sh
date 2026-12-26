@@ -26,7 +26,10 @@
 #   variables and the user's site-packages do not affect them.
 #
 # Hermetic: CHE_CONTAINER_CLI points both hooks at a fake `container` (a shell script), HOME is a
-# temp dir so check-mcp.sh finds no binary and makes no network call.
+# temp dir so check-mcp.sh finds no binary and makes no network call. CHE_CONTAINER_DEFAULT_CLI
+# (exported below, read only by container-cli.sh, for tests only) replaces the default
+# /usr/local/bin/container with another fake, so a test whose path is refused and falls back to the
+# default never runs the real CLI. No test may unset it.
 # Run: bash scripts/tests/docker-reminder-hook-test.sh
 set -u
 
@@ -56,6 +59,13 @@ esac
 EOF
 chmod +x "$FAKE_CLI"
 MISSING_CLI="$TMP/bin/no-such-container"
+# The default CLI for every hook run here: like FAKE_CLI, and it leaves a marker when it runs.
+DEFAULT_CLI="$TMP/default/bin/container"
+DEFAULT_RAN="$TMP/default-cli-ran"
+mkdir -p "$(dirname "$DEFAULT_CLI")"
+{ printf '#!/bin/sh\n: > "%s"\n' "$DEFAULT_RAN"; sed 1d "$FAKE_CLI"; } > "$DEFAULT_CLI"
+chmod +x "$DEFAULT_CLI"
+export CHE_CONTAINER_DEFAULT_CLI="$DEFAULT_CLI"
 
 # hook_input <command> — a PreToolUse JSON for a Bash call.
 hook_input() {
@@ -405,23 +415,23 @@ OUT=$(HOME="$TMP/home" CHE_CONTAINER_CLI="$DIR_CLI" bash "$STATUS_HOOK" 2>/dev/n
 if printf '%s' "$OUT" | grep -qF "not found at $DIR_CLI"; then ok "status: CHE_CONTAINER_CLI names a directory → CLI not found"
 else bad "status: CHE_CONTAINER_CLI directory accepted (output: $OUT)"; fi
 
-# A config that is not usable leaves the default, /usr/local/bin/container.
-DEFAULT_CLI=/usr/local/bin/container
+# A config that is not usable leaves the default (here the fake DEFAULT_CLI, in place of
+# /usr/local/bin/container).
 for bad_config in '{oops' '[]' '{"container_path": 3}' '{"container_path": ""}' '{}'; do
     printf '%s' "$bad_config" > "$TMP/state-dir/config.json"
     run_hook_env 'docker run --rm alpine true' HOME="$TMP/home" CHE_CONTAINER_MCP_HOME="$TMP/state-dir"
-    if [ -f "$DEFAULT_CLI" ] && [ -x "$DEFAULT_CLI" ]; then
-        names_cli "reminder: config $bad_config → default CLI" "$DEFAULT_CLI"
-    elif [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "reminder: config $bad_config → default CLI (not installed here: silent)"
-    else bad "reminder: config $bad_config (exit $RC, output: $OUT)"; fi
+    names_cli "reminder: config $bad_config → default CLI" "$DEFAULT_CLI"
 done
 
 echo "== the three paths count only when absolute and without a line break"
 # A working directory with a fake CLI and a config at relative paths: the hooks run in the
 # session's directory, so a relative path would pick these files.
 REL_DIR="$TMP/rel-cwd"
+REL_RAN="$TMP/rel-cli-ran"
 mkdir -p "$REL_DIR/bin" "$REL_DIR/state"
-cp "$FAKE_CLI" "$REL_DIR/bin/container"
+# Like FAKE_CLI, and it leaves a marker when it runs.
+{ printf '#!/bin/sh\n: > "%s"\n' "$REL_RAN"; sed 1d "$FAKE_CLI"; } > "$REL_DIR/bin/container"
+chmod +x "$REL_DIR/bin/container"
 # A CLI that leaves a marker when check-mcp.sh runs it.
 RAN_MARK="$TMP/cli-ran"
 RAN_CLI="$TMP/ran/bin/container"
@@ -455,13 +465,20 @@ OUT=$(printf '%s' "$(hook_input 'docker run x')" | env -u CHE_CONTAINER_CLI HOME
 not_used "reminder: a container_path with a newline is ignored" "$NL_CLI"
 # check-mcp.sh runs the CLI: a relative CHE_CONTAINER_MCP_HOME must not make it run one from the
 # working directory's config.
-rm -f "$RAN_MARK"
+# Each refused path falls back to the default, the fake DEFAULT_CLI: its marker shows that check-mcp.sh
+# ran it, so the real /usr/local/bin/container was not run.
+rm -f "$RAN_MARK" "$DEFAULT_RAN"
 (cd "$REL_DIR" && env -u CHE_CONTAINER_CLI HOME="$TMP/home" CHE_CONTAINER_MCP_HOME=state bash "$STATUS_HOOK" >/dev/null 2>&1)
 if [ ! -e "$RAN_MARK" ]; then ok "status: a relative CHE_CONTAINER_MCP_HOME does not run the CLI its config names"
 else bad "status: a relative CHE_CONTAINER_MCP_HOME ran the CLI from the working directory's config"; fi
-OUT=$(cd "$REL_DIR" && env -u CHE_CONTAINER_MCP_HOME HOME="$TMP/home" CHE_CONTAINER_CLI=bin/container bash "$STATUS_HOOK" 2>/dev/null)
-if printf '%s' "$OUT" | grep -qF "container service running"; then bad "status: a relative CHE_CONTAINER_CLI was run (output: $OUT)"
-else ok "status: a relative CHE_CONTAINER_CLI is not run"; fi
+if [ -e "$DEFAULT_RAN" ]; then ok "status: a relative CHE_CONTAINER_MCP_HOME → the default CLI (the test's fake) is run"
+else bad "status: a relative CHE_CONTAINER_MCP_HOME did not run the test's default CLI"; fi
+rm -f "$REL_RAN" "$DEFAULT_RAN"
+(cd "$REL_DIR" && env -u CHE_CONTAINER_MCP_HOME HOME="$TMP/home" CHE_CONTAINER_CLI=bin/container bash "$STATUS_HOOK" >/dev/null 2>&1)
+if [ ! -e "$REL_RAN" ]; then ok "status: a relative CHE_CONTAINER_CLI is not run"
+else bad "status: a relative CHE_CONTAINER_CLI was run"; fi
+if [ -e "$DEFAULT_RAN" ]; then ok "status: a relative CHE_CONTAINER_CLI → the default CLI (the test's fake) is run"
+else bad "status: a relative CHE_CONTAINER_CLI did not run the test's default CLI"; fi
 
 echo "== docker-reminder.sh: commands without \"ocker\" do not start Python"
 # A python3 first on PATH that leaves a marker shows whether the hook started Python.

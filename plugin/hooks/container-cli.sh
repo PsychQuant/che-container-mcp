@@ -5,7 +5,7 @@
 #   1. CHE_CONTAINER_CLI, when set (the tests use it; the server does not read it);
 #   2. `container_path` in the server's config file, the same file the server reads:
 #      $CHE_CONTAINER_MCP_HOME/config.json, or ~/Library/Application Support/che-container-mcp/config.json;
-#   3. /usr/local/bin/container.
+#   3. /usr/local/bin/container (CHE_CONTAINER_DEFAULT_CLI replaces this default; test only, see below).
 # A config file that is missing, unreadable, not JSON, or has no usable `container_path` leaves
 # the default (the server itself then reports config_invalid; the hooks stay quiet about it).
 #
@@ -18,7 +18,11 @@
 #
 # container_cli_usable is true when CONTAINER_CLI is a regular file that is executable (a
 # directory with the x bit does not count).
-CHE_CONTAINER_DEFAULT_CLI=/usr/local/bin/container
+#
+# CHE_CONTAINER_DEFAULT_CLI is for the tests only (scripts/tests/docker-reminder-hook-test.sh): it
+# replaces /usr/local/bin/container as the default, so that a test whose path is refused and falls
+# back to the default runs a fake CLI, never the real one. It counts only when absolute and without
+# a line break; otherwise the default stays /usr/local/bin/container. The server does not read it.
 
 # absolute_path <value> — true when the value starts with "/" and has no line break.
 absolute_path() {
@@ -29,6 +33,10 @@ absolute_path() {
     esac
     return 1
 }
+
+if [[ -z "${CHE_CONTAINER_DEFAULT_CLI:-}" ]] || ! absolute_path "$CHE_CONTAINER_DEFAULT_CLI"; then
+    CHE_CONTAINER_DEFAULT_CLI=/usr/local/bin/container
+fi
 
 resolve_container_cli() {
     local state config path
