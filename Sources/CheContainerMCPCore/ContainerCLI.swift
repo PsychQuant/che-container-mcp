@@ -45,7 +45,7 @@ public enum CLITimeouts {
 public enum KernelState: Sendable, Equatable {
     case installed, missing, unknown
 
-    public var jsonValue: Any {
+    public var jsonValue: any Sendable {
         switch self {
         case .installed: return true
         case .missing: return false

@@ -20,7 +20,7 @@ extension JobManager {
 
     // MARK: - container_status
 
-    public func serviceStatus(start: Bool) async throws -> [String: Any] {
+    public func serviceStatus(start: Bool) async throws -> [String: any Sendable] {
         let config = try config()
         let client = client(config)
         guard client.isInstalled else {
@@ -41,7 +41,7 @@ extension JobManager {
         return [
             "cli_path": client.path,
             "client_version": status.clientVersion,
-            "server_version": status.serverVersion.map { $0 as Any } ?? NSNull(),
+            "server_version": status.serverVersion.map { $0 as any Sendable } ?? NSNull(),
             "status": status.status == "running" ? "running" : "stopped",
             "kernel_installed": ContainerClient.kernelState(appRoot: status.appRoot).jsonValue,
             "started_now": startedNow,
@@ -51,7 +51,7 @@ extension JobManager {
 
     // MARK: - container_image_ensure
 
-    public func ensureImage(_ raw: String, platform: String?) async throws -> [String: Any] {
+    public func ensureImage(_ raw: String, platform: String?) async throws -> [String: any Sendable] {
         let config = try config()
         let reference = try ImageReference.normalize(raw)
         let client = client(config)
@@ -97,9 +97,9 @@ extension JobManager {
                                     + String(Self.lastLines(log, 5).joined(separator: " | ").prefix(2_000)))
     }
 
-    private func imageFields(_ reference: String, state: String, image: ImageSummary) -> [String: Any] {
+    private func imageFields(_ reference: String, state: String, image: ImageSummary) -> [String: any Sendable] {
         ["image": reference, "state": state, "digest": image.digest,
-         "size_bytes": image.sizeBytes.map { $0 as Any } ?? NSNull(), "runtime": "container"]
+         "size_bytes": image.sizeBytes.map { $0 as any Sendable } ?? NSNull(), "runtime": "container"]
     }
 
     func pullRecordURL(_ reference: String) -> URL {

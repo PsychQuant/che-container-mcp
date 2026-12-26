@@ -110,7 +110,7 @@ public actor JobManager {
 
     // MARK: - container_run
 
-    public func run(_ request: RunRequest) async throws -> [String: Any] {
+    public func run(_ request: RunRequest) async throws -> [String: any Sendable] {
         // Preflight order (spec): config, executable, service, kernel, image, mounts.
         let config = try config()
         let image = try ImageReference.normalize(request.image)
@@ -357,28 +357,28 @@ public actor JobManager {
         return await refresh([record])[0]
     }
 
-    func summary(_ record: JobRecord) -> [String: Any] {
-        var fields: [String: Any] = [
+    func summary(_ record: JobRecord) -> [String: any Sendable] {
+        var fields: [String: any Sendable] = [
             "job_id": record.jobId,
             "state": record.state.rawValue,
             "runtime": record.runtime.rawValue,
             "image": record.image,
             "started_at": ISO8601.format(record.startedAt),
-            "ended_at": record.endedAt.map { ISO8601.format($0) as Any } ?? NSNull(),
+            "ended_at": record.endedAt.map { ISO8601.format($0) as any Sendable } ?? NSNull(),
             "elapsed_seconds": record.elapsedSeconds(now: clock.now()),
         ]
         if record.state == .failedToStart { fields["start_error"] = record.startError ?? "" }
         return fields
     }
 
-    public func status(jobId: String?) async throws -> [String: Any] {
+    public func status(jobId: String?) async throws -> [String: any Sendable] {
         let records: [JobRecord]
         if let jobId {
             records = [try await loadFresh(jobId)]
         } else {
             records = await refresh(store.loadAll())
         }
-        var jobs: [[String: Any]] = []
+        var jobs: [[String: any Sendable]] = []
         for record in records {
             var fields = summary(record)
             if record.state == .running { fields["tail"] = await runningTail(record) }
@@ -394,7 +394,7 @@ public actor JobManager {
         return Self.lastLines(String(decoding: data, as: UTF8.self), Self.runningTailLines)
     }
 
-    public func wait(jobId: String, timeoutSeconds: Int) async throws -> [String: Any] {
+    public func wait(jobId: String, timeoutSeconds: Int) async throws -> [String: any Sendable] {
         guard (1...600).contains(timeoutSeconds) else {
             throw ContainerMCPError(.invalidArgument, "timeout_seconds must be between 1 and 600")
         }
@@ -412,7 +412,7 @@ public actor JobManager {
         return fields
     }
 
-    public func result(jobId: String, tailLines: Int, keepContainer: Bool) async throws -> [String: Any] {
+    public func result(jobId: String, tailLines: Int, keepContainer: Bool) async throws -> [String: any Sendable] {
         guard (1...1_000).contains(tailLines) else {
             throw ContainerMCPError(.invalidArgument, "tail_lines must be between 1 and 1000")
         }
@@ -437,10 +437,10 @@ public actor JobManager {
             }
         }
         var fields = summary(record)
-        fields["exit_code"] = record.exitCode.map { $0 as Any } ?? NSNull()
+        fields["exit_code"] = record.exitCode.map { $0 as any Sendable } ?? NSNull()
         fields["exit_code_source"] = (record.exitCodeSource ?? ExitCodeSource.none).rawValue
-        fields["ended_at_source"] = record.endedAtSource.map { $0.rawValue as Any } ?? NSNull()
-        fields["log_path"] = record.logPath.map { $0 as Any } ?? NSNull()
+        fields["ended_at_source"] = record.endedAtSource.map { $0.rawValue as any Sendable } ?? NSNull()
+        fields["log_path"] = record.logPath.map { $0 as any Sendable } ?? NSNull()
         fields["tail"] = logTail(record, lines: tailLines)
         fields["host_slept_during_job"] = record.hostSleptDuringJob
         fields["sleep_events"] = record.sleepEvents.map { ["kind": $0.kind.rawValue, "at": ISO8601.format($0.at)] }
@@ -459,7 +459,7 @@ public actor JobManager {
             .reversed().drop(while: \.isEmpty).prefix(count).reversed())
     }
 
-    public func cancel(jobId: String, graceSeconds: Int) async throws -> [String: Any] {
+    public func cancel(jobId: String, graceSeconds: Int) async throws -> [String: any Sendable] {
         guard (0...300).contains(graceSeconds) else {
             throw ContainerMCPError(.invalidArgument, "grace_seconds must be between 0 and 300")
         }
@@ -488,12 +488,12 @@ public actor JobManager {
             try store.save(record)
         }
         updatePower()
-        var fields: [String: Any] = [
+        var fields: [String: any Sendable] = [
             "job_id": record.jobId,
             "state": record.state.rawValue,
             "runtime": record.runtime.rawValue,
             "container_deleted": record.containerDeleted,
-            "log_path": record.logPath.map { $0 as Any } ?? NSNull(),
+            "log_path": record.logPath.map { $0 as any Sendable } ?? NSNull(),
         ]
         if !record.containerDeleted {
             fields["cleanup_error"] = "the log could not be copied, so the container was kept; cancel again to retry"

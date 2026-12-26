@@ -1,6 +1,17 @@
 # Changelog
 
-## [0.1.0] - Unreleased
+## [Unreleased]
+
+### Added
+
+- MCP 2026-07-28, next to the older versions.
+
+### Changed
+
+- An idle server no longer wakes up. It used to look for input every 10 ms, once for each open client session.
+- swift-sdk 1.x through [che-mcp-kit-swift](https://github.com/PsychQuant/che-mcp-kit-swift), and Swift 6 language mode. Building needs Swift 6.2.3. The server is built for macOS 15; the `container` CLI already needs macOS 26.
+
+## [0.1.0] - 2026-11-21
 
 ### Added
 

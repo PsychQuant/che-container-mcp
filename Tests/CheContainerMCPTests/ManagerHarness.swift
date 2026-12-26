@@ -29,7 +29,8 @@ struct ContainerEntry {
 }
 
 /// A state root, stub executables and a scripted runner for JobManager tests.
-final class Harness {
+/// `@unchecked`: a test and the manager use it one after another, and its parts have locks of their own.
+final class Harness: @unchecked Sendable {
     let dir: TempDir
     let runner = FakeCommandRunner()
     let power = FakePower()
