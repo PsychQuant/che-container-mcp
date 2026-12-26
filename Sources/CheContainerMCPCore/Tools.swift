@@ -200,13 +200,10 @@ public final class ToolDispatcher: CLIToolExecutor, Sendable {
     }
 }
 
-/// The stdio MCP server, with the startup reconcile, the 15-second monitor and the sleep observer.
+/// The stdio MCP server. It does nothing between two calls, except while it keeps the Mac awake for a job (`keep_awake`).
 public final class ContainerMCPServer: @unchecked Sendable {
-    public static let monitorInterval: UInt64 = 15
-
     public let dispatcher: ToolDispatcher
     private let server: Server
-    private var observer: SleepObserver?
 
     public init(dispatcher: ToolDispatcher) async {
         self.dispatcher = dispatcher
@@ -219,19 +216,7 @@ public final class ContainerMCPServer: @unchecked Sendable {
 
     /// Serves standard input and output until the input ends, and then ends the process.
     public func run() async -> Never {
-        let manager = dispatcher.manager
-        await manager.reconcileRunning()
-        let observer = SleepObserver { kind, date in
-            Task { await manager.recordSleepEvent(kind, at: date) }
-        }
-        observer.start()
-        self.observer = observer
-        Task.detached {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.monitorInterval * 1_000_000_000)
-                await manager.reconcileRunning()
-            }
-        }
+        await dispatcher.manager.takeOver()
         await StdioServer.run(server)
     }
 }

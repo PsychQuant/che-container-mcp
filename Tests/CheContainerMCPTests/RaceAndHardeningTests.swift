@@ -25,7 +25,7 @@ actor Latch {
         h.containers([])                       // the container is not listed yet
         let start = Task { try await h.startJob() }
         while !(await latch.reached) { await Task.yield() }
-        await h.manager.reconcileRunning()    // the 15-second monitor fires mid-start
+        _ = try await h.manager.status(jobId: nil)    // somebody asks mid-start
         let midway = try #require(h.store.loadAll().first)
         #expect(midway.state == .running)
         #expect(midway.launched != true)
@@ -42,23 +42,8 @@ actor Latch {
         try h.store.save(record)
         h.containers([])
         h.time.advance(JobManager.startTimeout + 1)
-        await h.manager.reconcileRunning()
+        _ = try await h.manager.status(jobId: nil)
         #expect(try h.store.load(record.jobId).state == .lost)
-    }
-
-    @Test func `A sleep event saved during a reconcile is not overwritten`() async throws {
-        let h = try Harness()
-        let id = try await h.startJob()
-        h.containers([ContainerEntry(id: id, state: "stopped")])
-        let latch = Latch()
-        h.runner.gatePrefix = ["logs"]
-        h.runner.gate = { await latch.wait() }
-        let reconcile = Task { await h.manager.reconcileRunning() }
-        while !(await latch.reached) { await Task.yield() }
-        await h.manager.recordSleepEvent(.sleep, at: h.time.now)
-        await latch.open()
-        await reconcile.value
-        #expect(try h.store.load(id).sleepEvents.count == 1)
     }
 }
 

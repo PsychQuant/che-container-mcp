@@ -34,6 +34,8 @@ public struct SleepEvent: Codable, Equatable, Sendable {
     public var at: Date
 }
 
+public enum HostSlept: String, Codable, Sendable { case yes, no, unknown }
+
 /// One job's `job.json`.
 public struct JobRecord: Codable, Equatable, Sendable {
     public var schema: Int = 1
@@ -55,6 +57,13 @@ public struct JobRecord: Codable, Equatable, Sendable {
     public var exitCodeSource: ExitCodeSource?
     public var logPath: String?
     public var startError: String?
+    /// The Mac's time asleep when the job started. Missing in records of 0.2.0, and in those that 0.2.0 rewrote: a server
+    /// of that version in another session drops what it does not know.
+    public var hostSleepAtStart: HostSleep?
+    /// Set when the end of the job is seen.
+    public var hostSlept: HostSlept?
+    public var hostSleptSeconds: Int?
+    /// These three are what 0.2.0 watched. It still reads and writes them, and they decide when `hostSleepAtStart` is missing.
     public var sleepEvents: [SleepEvent] = []
     public var lastMonitoredAt: Date
     public var monitoringGap: Bool = false
@@ -77,6 +86,9 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case exitCodeSource = "exit_code_source"
         case logPath = "log_path"
         case startError = "start_error"
+        case hostSleepAtStart = "host_sleep_at_start"
+        case hostSlept = "host_slept"
+        case hostSleptSeconds = "host_slept_seconds"
         case sleepEvents = "sleep_events"
         case lastMonitoredAt = "last_monitored_at"
         case monitoringGap = "monitoring_gap"
@@ -86,9 +98,35 @@ public struct JobRecord: Codable, Equatable, Sendable {
 
     /// `host_slept_during_job` (spec: Report host sleep during a job).
     public var hostSleptDuringJob: any Sendable {
+        switch hostSlept {
+        case .yes: return true
+        case .no: return false
+        case .unknown: return "unknown"
+        case nil: break
+        }
         if sleepEvents.contains(where: { $0.kind == .sleep }) { return true }
         return monitoringGap ? "unknown" : false
     }
+
+    /// Compares the time asleep at the start with `now`. Called once, when the end of the job is seen. `end` is nil when
+    /// the job was still running a moment ago, so that every sleep since the start was during it.
+    mutating func noteHostSleep(_ now: HostSleep, end: Date?) {
+        guard hostSlept == nil, let start = hostSleepAtStart else { return }
+        let seconds = now.asleep - start.asleep
+        if start.boot.isEmpty || start.boot != now.boot || seconds < -Self.clockTolerance {
+            hostSlept = .unknown
+        } else if seconds <= Self.clockTolerance {
+            (hostSlept, hostSleptSeconds) = (.no, 0)
+        } else if let end, now.lastSleptAt.map({ $0 < end }) != true {
+            // The last sleep began after the end. Whether there was one before, too, is not known.
+            hostSlept = .unknown
+        } else {
+            (hostSlept, hostSleptSeconds) = (.yes, max(1, Int(seconds.rounded())))
+        }
+    }
+
+    /// The two clocks are not read at the same instant.
+    static let clockTolerance: TimeInterval = 0.5
 
     public func elapsedSeconds(now: Date) -> Int {
         max(0, Int(((endedAt ?? now).timeIntervalSince(startedAt)).rounded()))

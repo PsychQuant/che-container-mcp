@@ -9,6 +9,19 @@ final class FakePower: PowerAssertion, @unchecked Sendable {
     func setHeld(_ wanted: Bool) { lock.lock(); held = wanted; history.append(wanted); lock.unlock() }
 }
 
+/// How long the Mac has been asleep since it started, set by the test.
+final class FakeHost: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = HostSleep(boot: "boot-1", asleep: 100, lastSleptAt: nil)
+    var sleep: HostSleep { lock.lock(); defer { lock.unlock() }; return current }
+    func set(_ value: HostSleep) { lock.lock(); current = value; lock.unlock() }
+    /// The Mac sleeps from `start` for `seconds`.
+    func slept(from start: Date, seconds: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        current = HostSleep(boot: current.boot, asleep: current.asleep + seconds, lastSleptAt: start)
+    }
+}
+
 /// A clock whose `sleep` advances `now` instantly.
 final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -35,12 +48,14 @@ final class Harness: @unchecked Sendable {
     let runner = FakeCommandRunner()
     let power = FakePower()
     let time = TestClock()
+    let host = FakeHost()
     let paths: StatePaths
     let containerPath: String
     let dockerPath: String
     let appRoot: String
     var dockerFound = true
     lazy var manager = JobManager(paths: paths, runner: runner, clock: time.clock, power: power,
+                                  hostSleep: { [host] in host.sleep },
                                   dockerLocator: { [unowned self] _ in self.dockerFound ? self.dockerPath : nil })
 
     init(kernel: Bool = true) throws {

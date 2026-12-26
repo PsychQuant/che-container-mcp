@@ -1,8 +1,9 @@
+import Darwin
 import Foundation
 import IOKit
 import IOKit.pwr_mgt
 
-/// Holds or releases the idle-sleep assertion (design: job 執行期間持有防閒置睡眠 assertion).
+/// Holds or releases the idle-sleep assertion. Only for a user who set `keep_awake` (#18).
 public protocol PowerAssertion: AnyObject, Sendable {
     var isHeld: Bool { get }
     func setHeld(_ held: Bool)
@@ -43,55 +44,43 @@ public final class IOKitPowerAssertion: PowerAssertion, @unchecked Sendable {
     deinit { if held { IOPMAssertionRelease(assertionID) } }
 }
 
-/// Reports system sleep and wake (design: 睡眠紀錄) through `IORegisterForSystemPower`, on a
-/// dedicated thread with its own run loop.
-public final class SleepObserver: @unchecked Sendable {
-    // iokit_common_msg.h values; the C macros do not import into Swift.
-    static let canSystemSleep: UInt32 = 0xE000_0270
-    static let systemWillSleep: UInt32 = 0xE000_0280
-    static let systemHasPoweredOn: UInt32 = 0xE000_0300
+/// How long the Mac has been asleep since it started, from the system's own clocks. Read when a job starts and again when
+/// its end is seen, it says whether the Mac slept in between. Nothing has to run or watch meanwhile (#18).
+public struct HostSleep: Codable, Equatable, Sendable {
+    /// Which start of the system this belongs to.
+    public var boot: String
+    /// Seconds asleep since then.
+    public var asleep: TimeInterval
+    /// When the last sleep began. Not saved: only the moment of reading counts.
+    public var lastSleptAt: Date?
 
-    private let handler: @Sendable (SleepEvent.Kind, Date) -> Void
-    private var rootPort: io_connect_t = 0
-    private var notifier: io_object_t = 0
-    private var port: IONotificationPortRef?
-    private var thread: Thread?
+    enum CodingKeys: String, CodingKey { case boot, asleep }
 
-    public init(handler: @escaping @Sendable (SleepEvent.Kind, Date) -> Void) {
-        self.handler = handler
+    public init(boot: String, asleep: TimeInterval, lastSleptAt: Date?) {
+        self.boot = boot
+        self.asleep = asleep
+        self.lastSleptAt = lastSleptAt
     }
 
-    public func start() {
-        guard thread == nil else { return }
-        let thread = Thread { [self] in
-            let refcon = Unmanaged.passUnretained(self).toOpaque()
-            rootPort = IORegisterForSystemPower(refcon, &port, { refcon, _, messageType, argument in
-                guard let refcon else { return }
-                Unmanaged<SleepObserver>.fromOpaque(refcon).takeUnretainedValue().handle(messageType, argument)
-            }, &notifier)
-            guard rootPort != 0, let port else {
-                FileHandle.standardError.write(Data("[che-container-mcp] could not register for power notifications\n".utf8))
-                return
-            }
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port).takeUnretainedValue(), .defaultMode)
-            CFRunLoopRun()
-        }
-        thread.name = "che-container-mcp.power"
-        self.thread = thread
-        thread.start()
+    public static func current() -> HostSleep {
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        // One clock runs on while the Mac sleeps and the other one stops.
+        let stopped = mach_absolute_time(), running = mach_continuous_time()
+        let ticks = running > stopped ? running - stopped : 0
+        var slept = timeval()
+        var size = MemoryLayout<timeval>.size
+        let known = sysctlbyname("kern.sleeptime", &slept, &size, nil, 0) == 0 && slept.tv_sec > 0
+        return HostSleep(boot: bootSession(), asleep: Double(ticks) * Double(base.numer) / Double(base.denom) / 1e9,
+                         lastSleptAt: known ? Date(timeIntervalSince1970: TimeInterval(slept.tv_sec)) : nil)
     }
 
-    private func handle(_ messageType: natural_t, _ argument: UnsafeMutableRawPointer?) {
-        switch UInt32(messageType) {
-        case Self.canSystemSleep:
-            IOAllowPowerChange(rootPort, Int(bitPattern: argument))
-        case Self.systemWillSleep:
-            handler(.sleep, Date())
-            IOAllowPowerChange(rootPort, Int(bitPattern: argument))
-        case Self.systemHasPoweredOn:
-            handler(.wake, Date())
-        default:
-            break
-        }
+    /// Not the time of the start: that one moves when the clock of the Mac is set.
+    private static func bootSession() -> String {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return "" }
+        return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
     }
 }

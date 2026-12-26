@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **The Mac may sleep while a job runs.** Its user decides that, not this server (#18). To keep it awake for jobs as before, set `"keep_awake": true` in `config.json`.
+- `host_slept_during_job` comes from the system's own count of the time asleep. It no longer needs a server that watches, so it is `"unknown"` less often.
+- `container_job_result` has `host_slept_seconds` instead of `sleep_events`.
+- Without a server that watches, `ended_at` of a job that left no exit code is the time somebody first asked (`ended_at_source` is `observed`, as before).
+
+### Fixed
+
+- An idle server used 0.4 % of a processor core, for each open client session. Every 15 seconds it read all job records two times (#18).
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

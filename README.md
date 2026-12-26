@@ -5,7 +5,7 @@ An MCP server that runs Linux container jobs — including ones far longer than 
 - Start a job and get a `job_id` back at once; wait, read the result or cancel later.
 - Job state lives on disk, so jobs survive a restart of the server (or of Claude).
 - The source directory is mounted read-only by default; the output directory is writable.
-- While a job runs, the server keeps the Mac from idle-sleeping and reports whether it slept anyway.
+- The server says whether the Mac slept while a job ran. It does not keep the Mac awake unless you set `keep_awake`.
 - Docker is used only when one `container_run` call explicitly authorizes it and `container` is unavailable.
 
 Tested with `container` **1.7.1** on macOS 26 (Apple Silicon). The CLI's JSON output is still changing between 1.x releases; unknown fields are ignored and a missing required field returns `cli_output_unexpected` with the CLI version.
@@ -37,7 +37,7 @@ The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_c
 | `container_run` | `image`, `command` (array), `source_dir?`, `source_writable?`, `output_dir?`, `cpus?`, `memory?`, `workdir?`, `env?`, `allow_docker?` | `job_id`, `container_name`, `runtime`, `state: "running"`, `started_at`, `mounts` |
 | `container_job_status` | `job_id?` (omit for all jobs) | `state`, `runtime`, `image`, `started_at`, `ended_at`, `elapsed_seconds`; running jobs add `tail` (last 20 lines) |
 | `container_job_wait` | `job_id`, `timeout_seconds?` (1–600, default 120) | status fields + `timed_out`, `waited_seconds`. A timeout is **not** an error |
-| `container_job_result` | `job_id`, `tail_lines?` (1–1000, default 50), `keep_container?` | `exit_code`, `exit_code_source` (`file`/`log_marker`/`none`), `elapsed_seconds`, `tail`, `log_path`, `host_slept_during_job` (`true`/`false`/`"unknown"`), `sleep_events`, `container_deleted` |
+| `container_job_result` | `job_id`, `tail_lines?` (1–1000, default 50), `keep_container?` | `exit_code`, `exit_code_source` (`file`/`log_marker`/`none`), `elapsed_seconds`, `tail`, `log_path`, `host_slept_during_job` (`true`/`false`/`"unknown"`), `host_slept_seconds` (`null` when unknown), `container_deleted` |
 | `container_job_cancel` | `job_id`, `grace_seconds?` (0–300, default 10) | `state`, `container_deleted`, `log_path` |
 
 Every result carries `runtime` (`container` or `docker`). Errors come back as `{"error": {"code", "message"}}` with one of: `runtime_unavailable`, `kernel_missing`, `image_not_found`, `invalid_mount`, `invalid_argument`, `config_invalid`, `job_not_found`, `job_not_finished`, `cli_timeout`, `cli_failed`, `cli_output_unexpected`, `docker_unavailable`.
@@ -72,6 +72,7 @@ Optional `~/Library/Application Support/che-container-mcp/config.json` (or `$CHE
 {
   "container_path": "/usr/local/bin/container",
   "docker_path": "/usr/local/bin/docker",
+  "keep_awake": false,
   "defaults": {
     "source_dir": "/path/to/repo",
     "output_dir": "/path/to/ci-out",
@@ -88,14 +89,17 @@ Built-in defaults: 8 CPUs, 16G memory, `/src`, `/out`. A malformed file makes ev
 
 ## Job records
 
-Each job has `jobs/<job_id>/` under the state directory: `job.json` (the record, written atomically), `state/` (mounted at `/.che-job` for the exit code) and `output.log` (the full log, copied when the job finishes and before its container is deleted). Records are never removed automatically; delete finished job directories by hand when you no longer need them.
+Each job has `jobs/<job_id>/` under the state directory: `job.json` (the record, written atomically), `state/` (mounted at `/.che-job` for the exit code) and `output.log` (the full log, copied when the end of the job is first seen and before its container is deleted). Records are never removed automatically; delete finished job directories by hand when you no longer need them.
 
 ## Sleep
 
-Apple's container VMs pause when the Mac sleeps, so a 40-minute CI run can stretch to hours. While any job runs, the server holds a `PreventUserIdleSystemSleep` assertion (the same kind as `caffeinate -i`) and records sleep/wake events.
+Apple's container VMs pause when the Mac sleeps, so a 40-minute CI run can stretch to hours. Whether the Mac may sleep is up to you: by default the server leaves the sleep settings alone, also while a job runs.
 
-- This assertion does **not** prevent closing the lid or Maintenance Sleep. For long jobs, keep the Mac on power with the lid open.
-- The assertion lives only while the server process runs. If the server was not running for part of a job, `host_slept_during_job` is `"unknown"`, so you know an elapsed time is not comparable.
+To keep the Mac awake for jobs, set `"keep_awake": true` in the config. While a job runs, the server then holds a `PreventUserIdleSystemSleep` assertion, the same kind as `caffeinate -i`. It takes effect for the next job, and switching it off lets go within 15 seconds. It does **not** prevent closing the lid or Maintenance Sleep, and it lasts only while a server runs. For one long job, `caffeinate -i` in a terminal does the same without the setting.
+
+`host_slept_during_job` compares the system's own count of the time asleep at the start of the job with the one at the moment its end is first seen. Nothing has to watch the job, so it also holds when no server was running. It is `"unknown"` when the elapsed time may or may not include a sleep: the Mac slept after the job ended and nobody had asked before, the end itself was only noticed (`ended_at_source` is `observed`) after a sleep, or the Mac was started again.
+
+Between two calls the server does nothing, unless `keep_awake` is on and a job runs.
 
 ## Known issues
 
