@@ -440,17 +440,84 @@ import Testing
         #expect(result["host_slept_seconds"] is NSNull)
     }
 
+    /// What 0.2.0 leaves of a record: it reads the fields it knows, and drops the others when it saves.
+    func rewrittenByOlderServer(_ h: Harness, _ id: String) throws {
+        var record = try h.store.load(id)
+        (record.hostSleepAtStart, record.hostSlept, record.hostSleptSeconds) = (nil, nil, nil)
+        try h.store.save(record)
+    }
+
+    @Test func `An older server says the same about a job that was slept through`() async throws {
+        let h = try Harness()
+        let id = try await h.startJob()
+        h.time.advance(60)
+        h.host.slept(from: h.time.now, seconds: 900)
+        h.time.advance(1000)
+        _ = try await finish(h, id, at: h.time.now)
+        try rewrittenByOlderServer(h, id)
+        #expect(try h.store.load(id).hostSleptDuringJob as? Bool == true)
+    }
+
+    @Test func `An older server also says that it is unknown`() async throws {
+        let h = try Harness()
+        let id = try await h.startJob()
+        h.time.advance(60)
+        let end = h.time.now
+        h.time.advance(60)
+        h.host.slept(from: h.time.now, seconds: 900)
+        h.time.advance(1000)
+        _ = try await finish(h, id, at: end)
+        try rewrittenByOlderServer(h, id)
+        #expect(try h.store.load(id).hostSleptDuringJob as? String == "unknown")
+    }
+
+    @Test func `Looking at a running job does not claim that somebody watched it`() async throws {
+        let h = try Harness()
+        let id = try await h.startJob()
+        h.time.advance(60)
+        h.host.slept(from: h.time.now, seconds: 900)
+        h.time.advance(1000)
+        h.containers([ContainerEntry(id: id, state: "running")])
+        _ = try await h.manager.status(jobId: id)
+        try rewrittenByOlderServer(h, id)
+        for _ in 0..<5 {
+            h.time.advance(50)
+            _ = try await h.manager.status(jobId: id)
+        }
+        let result = try await finish(h, id, at: h.time.now)
+        #expect(result["host_slept_during_job"] as? String == "unknown")
+    }
+
+    @Test func `The start of the container counts, also when the job is first seen after its end`() async throws {
+        let h = try Harness()
+        let id = try await h.startJob()
+        let started = h.time.now.addingTimeInterval(30)
+        h.time.advance(90)
+        try h.writeExitCode(id, 0, modified: h.time.now)
+        h.containers([ContainerEntry(id: id, state: "stopped", started: ISO8601.format(started))])
+        let status = try await h.manager.status(jobId: id)
+        #expect(status["elapsed_seconds"] as? Int == 60)
+    }
+
     @Test func `The clocks of this Mac can be read`() {
         let first = HostSleep.current(), second = HostSleep.current()
         #expect(!first.boot.isEmpty && first.boot == second.boot)
         #expect(first.asleep >= 0 && abs(second.asleep - first.asleep) < 0.1)
+        // The time since the start, less the time awake, is the time asleep. The clock of the Mac may have been set since.
+        var boot = timeval(), size = MemoryLayout<timeval>.size
+        #expect(sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0)
+        let start = Date(timeIntervalSince1970: TimeInterval(boot.tv_sec))
+        #expect(abs(Date().timeIntervalSince(start) - ProcessInfo.processInfo.systemUptime - first.asleep) < 60)
+        #expect((first.lastSleptAt != nil) == (first.asleep > 1))
+        if let slept = first.lastSleptAt { #expect(slept > start && slept < Date()) }
     }
 }
 
 /// Whether the Mac may sleep is up to its user.
 @Suite struct KeepAwakeTests {
     func manager(_ h: Harness, every interval: TimeInterval = 0.02) -> JobManager {
-        JobManager(paths: h.paths, runner: h.runner, clock: h.time.clock, power: h.power, monitorInterval: interval)
+        JobManager(paths: h.paths, runner: h.runner, clock: h.time.clock, power: h.power,
+                   hostSleep: { h.host.sleep }, monitorInterval: interval)
     }
 
     func start(_ manager: JobManager) async throws -> String {
@@ -519,6 +586,47 @@ import Testing
         #expect(h.runner.argvs.count == calls)
         #expect(!h.power.history.contains(true))
         #expect(try h.store.load(id).state == .running)
+    }
+
+    @Test func `A runtime that does not answer keeps the Mac awake for a while only`() async throws {
+        let h = try Harness()
+        try h.writeConfig(["container_path": h.containerPath, "keep_awake": true])
+        let manager = manager(h)
+        let id = try await start(manager)
+        h.containers([ContainerEntry(id: id, state: "running")])
+        _ = try await manager.status(jobId: id)
+        h.runner.on(["list"], status: 1, stderr: "XPC connection error")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(h.power.isHeld)
+        // The timer may notice the silence only later, so the time goes on while this waits.
+        #expect(await eventually { h.time.advance(JobManager.silenceLimit / 10); return !h.power.isHeld })
+        #expect(await manager.isWatching == false)
+        #expect(try h.store.load(id).state == .running)
+    }
+
+    @Test func `A job from before the Mac was started again does not keep it awake`() async throws {
+        let h = try Harness()
+        let id = try await h.startJob()
+        try h.writeConfig(["container_path": h.containerPath, "keep_awake": true])
+        h.runner.on(["list"], status: 1, stderr: "XPC connection error")
+        h.host.set(HostSleep(boot: "boot-2", asleep: 0, lastSleptAt: nil))
+        await JobManager(paths: h.paths, runner: h.runner, clock: h.time.clock, power: h.power,
+                         hostSleep: { h.host.sleep }, monitorInterval: 60).takeOver()
+        #expect(!h.power.isHeld)
+        #expect(try h.store.load(id).state == .running)
+    }
+
+    @Test(arguments: ["record", "config"])
+    func `What cannot be read does not keep the Mac awake`(broken: String) async throws {
+        let h = try Harness()
+        try h.writeConfig(["container_path": h.containerPath, "keep_awake": true])
+        let manager = manager(h)
+        let id = try await start(manager)
+        h.containers([ContainerEntry(id: id, state: "running")])
+        #expect(h.power.isHeld)
+        try Data("{".utf8).write(to: broken == "record" ? h.store.recordURL(id) : h.paths.configFile)
+        #expect(await eventually { !h.power.isHeld })
+        #expect(await manager.isWatching == false)
     }
 
     @Test func `A cancelled job lets the Mac sleep`() async throws {

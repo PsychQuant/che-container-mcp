@@ -63,7 +63,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
     /// Set when the end of the job is seen.
     public var hostSlept: HostSlept?
     public var hostSleptSeconds: Int?
-    /// These three are what 0.2.0 watched. It still reads and writes them, and they decide when `hostSleepAtStart` is missing.
+    /// These three are what 0.2.0 watched. They decide when the ones above are missing. `lastMonitoredAt` is only written by
+    /// 0.2.0: it says that somebody was there to see a sleep, and this version is not.
     public var sleepEvents: [SleepEvent] = []
     public var lastMonitoredAt: Date
     public var monitoringGap: Bool = false
@@ -109,19 +110,21 @@ public struct JobRecord: Codable, Equatable, Sendable {
     }
 
     /// Compares the time asleep at the start with `now`. Called once, when the end of the job is seen. `end` is nil when
-    /// the job was still running a moment ago, so that every sleep since the start was during it.
+    /// the job was still running a moment ago, so that every sleep since the start was during it. The answer also goes
+    /// into the fields of 0.2.0, which may read the record next, and drop the others.
     mutating func noteHostSleep(_ now: HostSleep, end: Date?) {
         guard hostSlept == nil, let start = hostSleepAtStart else { return }
         let seconds = now.asleep - start.asleep
         if start.boot.isEmpty || start.boot != now.boot || seconds < -Self.clockTolerance {
-            hostSlept = .unknown
+            (hostSlept, monitoringGap) = (.unknown, true)
         } else if seconds <= Self.clockTolerance {
             (hostSlept, hostSleptSeconds) = (.no, 0)
         } else if let end, now.lastSleptAt.map({ $0 < end }) != true {
             // The last sleep began after the end. Whether there was one before, too, is not known.
-            hostSlept = .unknown
+            (hostSlept, monitoringGap) = (.unknown, true)
         } else {
             (hostSlept, hostSleptSeconds) = (.yes, max(1, Int(seconds.rounded())))
+            sleepEvents.append(SleepEvent(kind: .sleep, at: now.lastSleptAt ?? startedAt))
         }
     }
 

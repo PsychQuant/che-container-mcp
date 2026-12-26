@@ -37,7 +37,7 @@ The plugin adds the MCP server (tools appear as `mcp__plugin_che-container-mcp_c
 | `container_run` | `image`, `command` (array), `source_dir?`, `source_writable?`, `output_dir?`, `cpus?`, `memory?`, `workdir?`, `env?`, `allow_docker?` | `job_id`, `container_name`, `runtime`, `state: "running"`, `started_at`, `mounts` |
 | `container_job_status` | `job_id?` (omit for all jobs) | `state`, `runtime`, `image`, `started_at`, `ended_at`, `elapsed_seconds`; running jobs add `tail` (last 20 lines) |
 | `container_job_wait` | `job_id`, `timeout_seconds?` (1–600, default 120) | status fields + `timed_out`, `waited_seconds`. A timeout is **not** an error |
-| `container_job_result` | `job_id`, `tail_lines?` (1–1000, default 50), `keep_container?` | `exit_code`, `exit_code_source` (`file`/`log_marker`/`none`), `elapsed_seconds`, `tail`, `log_path`, `host_slept_during_job` (`true`/`false`/`"unknown"`), `host_slept_seconds` (`null` when unknown), `container_deleted` |
+| `container_job_result` | `job_id`, `tail_lines?` (1–1000, default 50), `keep_container?` | `exit_code`, `exit_code_source` (`file`/`log_marker`/`none`), `elapsed_seconds`, `tail`, `log_path`, `host_slept_during_job` (`true`/`false`/`"unknown"`), `host_slept_seconds` (`null` when unknown, or for a job that 0.2.0 followed), `container_deleted` |
 | `container_job_cancel` | `job_id`, `grace_seconds?` (0–300, default 10) | `state`, `container_deleted`, `log_path` |
 
 Every result carries `runtime` (`container` or `docker`). Errors come back as `{"error": {"code", "message"}}` with one of: `runtime_unavailable`, `kernel_missing`, `image_not_found`, `invalid_mount`, `invalid_argument`, `config_invalid`, `job_not_found`, `job_not_finished`, `cli_timeout`, `cli_failed`, `cli_output_unexpected`, `docker_unavailable`.
@@ -95,11 +95,13 @@ Each job has `jobs/<job_id>/` under the state directory: `job.json` (the record,
 
 Apple's container VMs pause when the Mac sleeps, so a 40-minute CI run can stretch to hours. Whether the Mac may sleep is up to you: by default the server leaves the sleep settings alone, also while a job runs.
 
-To keep the Mac awake for jobs, set `"keep_awake": true` in the config. While a job runs, the server then holds a `PreventUserIdleSystemSleep` assertion, the same kind as `caffeinate -i`. It takes effect for the next job, and switching it off lets go within 15 seconds. It does **not** prevent closing the lid or Maintenance Sleep, and it lasts only while a server runs. For one long job, `caffeinate -i` in a terminal does the same without the setting.
+To keep the Mac awake for jobs, set `"keep_awake": true` in the config. While a job runs, the server then holds a `PreventUserIdleSystemSleep` assertion, the same kind as `caffeinate -i`. Switching it off lets go within 15 seconds. The server that started the job does this, and any server that is opened, or asked about the job, while the job runs; when all of these end, the Mac may sleep. It does **not** prevent closing the lid or Maintenance Sleep. When the `container` service has not answered for five minutes, the server lets go. For one long job, `caffeinate -i` in a terminal does the same without the setting.
 
-`host_slept_during_job` compares the system's own count of the time asleep at the start of the job with the one at the moment its end is first seen. Nothing has to watch the job, so it also holds when no server was running. It is `"unknown"` when the elapsed time may or may not include a sleep: the Mac slept after the job ended and nobody had asked before, the end itself was only noticed (`ended_at_source` is `observed`) after a sleep, or the Mac was started again.
+`host_slept_during_job` compares the system's own count of the time asleep at the start of the job with the one at the moment its end is first seen. Nothing has to watch the job, so it also holds when no server was running. It is `"unknown"` when the elapsed time may or may not include a sleep: the Mac slept after the job ended and nobody had asked before, the end itself was only noticed (`ended_at_source` is `observed`) after a sleep, or the Mac was started again. Not tried yet: a real sleep of the Mac during a real job.
 
 Between two calls the server does nothing, unless `keep_awake` is on and a job runs.
+
+A server of version 0.2.0 that is still open in another session keeps the Mac awake for running jobs, whatever `keep_awake` says. Open that session again to get this version.
 
 ## Known issues
 
